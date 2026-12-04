@@ -292,7 +292,7 @@ export default function App() {
     if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
     const old = entries.find(e => e.indicator_id === indicator.id && e.month_index === selectedMonth);
     const draft = entryDrafts[indicator.id] || {
-      numerator: old?.numerator == null ? "" : String(old.numerator),
+      numerator: old?.numerator == null ? (indicator.aggregation_kind === "count" && old?.value_numeric != null ? String(old.value_numeric) : "") : String(old.numerator),
       denominator: old?.denominator == null ? "" : String(old.denominator),
       value: old?.value_numeric == null ? "" : String(old.value_numeric),
       note: old?.note || ""
@@ -305,7 +305,7 @@ export default function App() {
     if (draft.value.trim() && !Number.isFinite(manualValue)) return notify("error", "ผลลัพธ์ต้องเป็นตัวเลข");
     if (denominator === 0) return notify("error", "ตัวหารต้องไม่เป็นศูนย์");
     let calculated: number | null = null;
-    if (indicator.aggregation_kind === "count") calculated = numerator;
+    if (indicator.aggregation_kind === "count") calculated = numerator ?? manualValue;
     else if (numerator !== null && denominator !== null && denominator > 0) {
       calculated = numerator / denominator * (indicator.aggregation_kind === "percentage" ? 100 : (indicator.rate_multiplier || 1));
     } else calculated = manualValue;
@@ -602,10 +602,10 @@ export default function App() {
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
                   <tbody>{due.map(ind=>{
                     const old=entries.find(e=>e.indicator_id===ind.id&&e.month_index===selectedMonth);
-                    const draft=entryDrafts[ind.id]||{numerator:old?.numerator==null?"":String(old.numerator),denominator:old?.denominator==null?"":String(old.denominator),value:old?.value_numeric==null?"":String(old.value_numeric),note:old?.note||""};
+                    const draft=entryDrafts[ind.id]||{numerator:old?.numerator==null?(ind.aggregation_kind==="count"&&old?.value_numeric!=null?String(old.value_numeric):""):String(old.numerator),denominator:old?.denominator==null?"":String(old.denominator),value:old?.value_numeric==null?"":String(old.value_numeric),note:old?.note||""};
                     const a=draft.numerator.trim()===""?null:Number(draft.numerator), b=draft.denominator.trim()===""?null:Number(draft.denominator);
                     const manual=draft.value.trim()===""?null:Number(draft.value);
-                    const result=ind.aggregation_kind==="count"?a:(a!==null&&b!==null&&b>0?a/b*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1)):manual);
+                    const result=ind.aggregation_kind==="count"?(a??manual):(a!==null&&b!==null&&b>0?a/b*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1)):manual);
                     const status=result!==null&&Number.isFinite(result)?evaluateTarget(result,ind.target_text):"review";
                     const update=(field:"numerator"|"denominator"|"value"|"note",value:string)=>setEntryDrafts(prev=>({...prev,[ind.id]:{...draft,[field]:value}}));
                     const saved=old?.entry_status==="entered";
