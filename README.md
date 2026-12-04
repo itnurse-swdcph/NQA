@@ -1,0 +1,36 @@
+# NQA — Nursing Quality Assurance
+
+ระบบประกันคุณภาพทางการพยาบาล โรงพยาบาลสมเด็จพระยุพราชสว่างแดนดิน
+
+## Stack
+- React 18 + TypeScript + Vite
+- Tailwind CSS, Lucide React, IBM Plex Sans Thai
+- Supabase Postgres, RLS, Edge Functions
+- ExcelJS for workbook import/export
+
+## Local development
+1. Install Node.js 20+.
+2. Copy `.env.example` to `.env.local`.
+3. Run `npm install`.
+4. Run `npm run dev`.
+
+## Deployment
+Set the two Vite variables from `.env.example` in the hosting provider, then run `npm run build`. The publishable key is intended for the browser; never put a Supabase service-role key in frontend variables.
+
+## First-time access
+On the first visit, the setup screen initializes department credentials using a password entered by the administrator. Only bcrypt hashes are stored. Every department is required to change the initial password on first login (minimum 8 characters). Sessions expire after 12 hours.
+
+## Access model
+- 12 IPD wards use the IPD indicator set from the workbook.
+- Other nursing areas use their corresponding source worksheets.
+- Nursing Group is the central account and can view/download all unit reports.
+- Department data is restricted by RLS to the active department session.
+- Historical edits create before/after audit records.
+- Central indicator mappings remain pending until reviewed and approved. Only approved mappings participate in automatic aggregation.
+
+## FY2570
+October 2026 through September 2027. Month index 1 is October and month index 12 is September. Missing entries are displayed as “–”, not zero.
+
+## Supabase project
+Project ref: `rbnlevjjiynuvoaqckhp`
+Edge Function: `department-auth`
