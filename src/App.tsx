@@ -1,0 +1,442 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Activity, AlertCircle, ArrowDownToLine, ArrowRight, BarChart3, BookOpenCheck,
+  Building2, CalendarDays, Check, CheckCircle2, ChevronDown, ClipboardList,
+  CloudUpload, FileSpreadsheet, Filter, Gauge, LayoutDashboard, Loader2,
+  LockKeyhole, LogOut, Menu, PencilLine, Plus, RefreshCw, Save, Search,
+  Settings2, ShieldCheck, Stethoscope, Users, X, XCircle
+} from "lucide-react";
+import { supabase, authAction } from "./lib/supabase";
+import { evaluateTarget, monthLabels, parseIndicatorWorkbook, type IndicatorRow } from "./lib/indicators";
+
+type Department = { id: string; code: string; name: string; department_type: "unit" | "central"; source_sheet: string | null; is_ipd: boolean; display_order: number };
+type Indicator = IndicatorRow & { id: string };
+type Entry = { id: string; department_id: string; indicator_id: string; fiscal_year_id: string; month_index: number | null; value_numeric: number | null; numerator: number | null; denominator: number | null; value_text: string | null; entry_status: string; note: string | null; updated_at: string };
+type Profile = { id: string; name: string; type: "unit" | "central" };
+type Page = "dashboard" | "entry" | "reports" | "catalog" | "settings";
+type Toast = { type: "success" | "error" | "info"; text: string };
+
+const currentMonthIndex = () => {
+  const m = new Date().getMonth();
+  return m >= 9 ? m - 8 : m + 4;
+};
+const currentFiscalYearBE = () => {
+  const d = new Date();
+  return d.getFullYear() + (d.getMonth() >= 9 ? 544 : 543);
+};
+const fmt = (v: number | null | undefined) => v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toLocaleString("th-TH", { maximumFractionDigits: 2 });
+const valueOf = (e?: Entry) => {
+  if (!e || e.entry_status !== "entered") return null;
+  if (e.numerator !== null && e.denominator !== null && e.denominator > 0) return e.numerator / e.denominator * 100;
+  return e.value_numeric;
+};
+const badgeClass = (status: string) => status === "pass" ? "bg-emerald-50 text-emerald-700" : status === "fail" ? "bg-rose-50 text-rose-700" : status === "entered" ? "bg-sky-50 text-sky-700" : "bg-slate-100 text-slate-500";
+const statusLabel = (status: string) => status === "pass" ? "บรรลุเป้าหมาย" : status === "fail" ? "ไม่บรรลุเป้าหมาย" : status === "entered" ? "บันทึกแล้ว" : "ยังไม่บันทึก";
+const normalize = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+
+function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
+  return <section className={\`panel \${className}\`}>{children}</section>;
+}
+function MetricCard({ title, value, caption, icon: Icon, tone = "teal" }: { title: string; value: string | number; caption: string; icon: any; tone?: string }) {
+  const tones: Record<string,string> = { teal:"bg-teal-50 text-teal-700", blue:"bg-blue-50 text-blue-700", rose:"bg-rose-50 text-rose-700", amber:"bg-amber-50 text-amber-700", violet:"bg-violet-50 text-violet-700" };
+  return <Card className="p-5"><div className="flex items-start justify-between"><div><p className="text-sm text-slate-500">{title}</p><div className="mt-2 text-3xl font-bold tracking-tight text-slate-900">{value}</div><p className="mt-1 text-xs text-slate-400">{caption}</p></div><div className={\`rounded-xl p-3 \${tones[tone] || tones.teal}\`}><Icon size={21}/></div></div></Card>;
+}
+
+export default function App() {
+  const [initialized, setInitialized] = useState<boolean | null>(null);
+  const [departments, setDepartments] = useState<Department[]>([]);
+  const [profile, setProfile] = useState<Profile | null>(() => {
+    try { return JSON.parse(sessionStorage.getItem("nqa-profile") || "null"); } catch { return null; }
+  });
+  const [token, setToken] = useState<string | null>(() => sessionStorage.getItem("nqa-session"));
+  const [forcePasswordChange, setForcePasswordChange] = useState(false);
+  const [bootLoading, setBootLoading] = useState(true);
+  const [page, setPage] = useState<Page>("dashboard");
+  const [mobileMenu, setMobileMenu] = useState(false);
+  const [toast, setToast] = useState<Toast | null>(null);
+  const [fy, setFy] = useState<any>(null);
+  const [indicators, setIndicators] = useState<Indicator[]>([]);
+  const [deptIndicators, setDeptIndicators] = useState<Indicator[]>([]);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  const [allEntries, setAllEntries] = useState<Entry[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [selectedMonth, setSelectedMonth] = useState(currentMonthIndex());
+  const [selectedIndicator, setSelectedIndicator] = useState("");
+  const [entryValue, setEntryValue] = useState("");
+  const [entryNumerator, setEntryNumerator] = useState("");
+  const [entryDenominator, setEntryDenominator] = useState("");
+  const [entryNote, setEntryNote] = useState("");
+  const [search, setSearch] = useState("");
+  const [reportDepartment, setReportDepartment] = useState("self");
+  const [catalogFilter, setCatalogFilter] = useState("all");
+  const [mappings, setMappings] = useState<any[]>([]);
+  const [importBusy, setImportBusy] = useState(false);
+  const [loginDepartment, setLoginDepartment] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [setupPassword, setSetupPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  const notify = useCallback((type: Toast["type"], text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => setToast(null), 4500);
+  }, []);
+
+  const refreshBase = useCallback(async () => {
+    const [statusResult, deptResult] = await Promise.all([
+      authAction<{ initialized: boolean }>({ action: "status" }),
+      supabase.from("departments").select("id,code,name,department_type,source_sheet,is_ipd,display_order").eq("is_active", true).order("display_order")
+    ]);
+    if (deptResult.error) throw deptResult.error;
+    setInitialized(statusResult.initialized);
+    setDepartments(deptResult.data || []);
+    if (!loginDepartment && deptResult.data?.length) setLoginDepartment(deptResult.data[0].id);
+  }, [loginDepartment]);
+
+  useEffect(() => {
+    refreshBase().catch(e => notify("error", e.message || "โหลดข้อมูลเริ่มต้นไม่สำเร็จ")).finally(() => setBootLoading(false));
+  }, []);
+
+  const loadWorkspace = useCallback(async (activeProfile: Profile) => {
+    setLoading(true);
+    try {
+      const fiscalYear = currentFiscalYearBE();
+      const { data: fyData, error: fyError } = await supabase.from("fiscal_years").select("*").eq("year_be", fiscalYear).maybeSingle();
+      if (fyError) throw fyError;
+      setFy(fyData);
+      const { data: indicatorData, error: indicatorError } = await supabase.from("indicators").select("*").eq("is_active", true).order("dimension_no").order("sort_order");
+      if (indicatorError) throw indicatorError;
+      const all = (indicatorData || []) as Indicator[];
+      setIndicators(all);
+
+      if (activeProfile.type === "central") {
+        setDeptIndicators(all.filter(i => i.scope === "central"));
+        const { data: entryData, error: entryError } = await supabase.from("indicator_entries").select("*").eq("fiscal_year_id", fyData?.id || "").order("updated_at", { ascending: false });
+        if (entryError) throw entryError;
+        setAllEntries((entryData || []) as Entry[]);
+        const { data: mapData, error: mapError } = await supabase.from("indicator_mappings").select("*,source_indicator:indicators!indicator_mappings_source_indicator_id_fkey(name,source_sheet,aggregation_kind),central_indicator:indicators!indicator_mappings_central_indicator_id_fkey(name)");
+        if (!mapError) setMappings(mapData || []);
+      } else {
+        const { data: links, error: linkError } = await supabase.from("department_indicators").select("indicator:indicators(*)").eq("department_id", activeProfile.id).eq("is_enabled", true);
+        if (linkError) throw linkError;
+        const linked = (links || []).map((x: any) => x.indicator).filter(Boolean) as Indicator[];
+        setDeptIndicators(linked);
+        const { data: entryData, error: entryError } = await supabase.from("indicator_entries").select("*").eq("department_id", activeProfile.id).eq("fiscal_year_id", fyData?.id || "").order("updated_at", { ascending: false });
+        if (entryError) throw entryError;
+        setEntries((entryData || []) as Entry[]);
+      }
+    } catch (e: any) {
+      notify("error", e.message || "ไม่สามารถโหลดข้อมูลระบบได้");
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    if (profile && token && !forcePasswordChange) loadWorkspace(profile);
+  }, [profile, token, forcePasswordChange, loadWorkspace]);
+
+  const doLogin = async () => {
+    if (!loginDepartment || !loginPassword) return notify("error", "กรุณาเลือกหน่วยงานและกรอกรหัสผ่าน");
+    setLoading(true);
+    try {
+      const result = await authAction<any>({ action: "login", departmentId: loginDepartment, password: loginPassword });
+      sessionStorage.setItem("nqa-session", result.token);
+      sessionStorage.setItem("nqa-profile", JSON.stringify(result.department));
+      setToken(result.token); setProfile(result.department); setForcePasswordChange(result.forcePasswordChange);
+      setLoginPassword("");
+      notify("success", "เข้าสู่ระบบสำเร็จ");
+    } catch (e: any) { notify("error", e.message || "เข้าสู่ระบบไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const doBootstrap = async () => {
+    if (setupPassword.length < 4) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 4 ตัวอักษร");
+    setLoading(true);
+    try {
+      const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword });
+      setInitialized(true); setSetupPassword("");
+      notify("success", \`ตั้งค่าระบบสำเร็จ เริ่มต้นรหัสผ่านให้ \${result.departmentsProvisioned} หน่วยงาน กรุณาเข้าสู่ระบบและเปลี่ยนรหัสผ่าน\`);
+    } catch (e: any) { notify("error", e.message || "ตั้งค่าระบบไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const doChangePassword = async () => {
+    if (!token) return;
+    if (newPassword.length < 8) return notify("error", "รหัสผ่านใหม่ต้องมีอย่างน้อย 8 ตัวอักษร");
+    if (newPassword !== confirmPassword) return notify("error", "รหัสผ่านใหม่และยืนยันรหัสผ่านไม่ตรงกัน");
+    setLoading(true);
+    try {
+      await authAction({ action: "change-password", token, newPassword });
+      setForcePasswordChange(false); setNewPassword(""); setConfirmPassword("");
+      notify("success", "เปลี่ยนรหัสผ่านเรียบร้อย");
+    } catch (e: any) { notify("error", e.message || "เปลี่ยนรหัสผ่านไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const logout = async () => {
+    try { if (token) await authAction({ action: "logout", token }); } catch { /* local session is still cleared */ }
+    sessionStorage.removeItem("nqa-session"); sessionStorage.removeItem("nqa-profile");
+    setToken(null); setProfile(null); setForcePasswordChange(false); setEntries([]); setAllEntries([]);
+    setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
+  };
+
+  const visibleEntries = profile?.type === "central" ? allEntries : entries;
+  const due = useMemo(() => deptIndicators.filter(i =>
+    i.schedule_type === "monthly" ||
+    (i.schedule_type === "january_july" && [4,10].includes(selectedMonth))
+  ), [deptIndicators, selectedMonth]);
+  const currentEntries = useMemo(() => visibleEntries.filter(e => e.month_index === selectedMonth), [visibleEntries, selectedMonth]);
+  const entryMap = useMemo(() => new Map(currentEntries.map(e => [e.indicator_id, e])), [currentEntries]);
+  const dueStats = useMemo(() => {
+    const recorded = due.filter(i => entryMap.has(i.id) && entryMap.get(i.id)?.entry_status === "entered");
+    const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "pass");
+    const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "fail");
+    return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : 0 };
+  }, [due, entryMap]);
+
+  const filteredDeptIndicators = useMemo(() => deptIndicators.filter(i =>
+    (catalogFilter === "all" || i.dimension_no === Number(catalogFilter)) &&
+    (!search || i.name.toLowerCase().includes(search.toLowerCase()) || i.source_code.includes(search))
+  ), [deptIndicators, catalogFilter, search]);
+
+  const saveEntry = async () => {
+    if (!profile || !fy || !selectedIndicator) return notify("error", "กรุณาเลือกตัวชี้วัด");
+    const indicator = deptIndicators.find(i => i.id === selectedIndicator);
+    if (!indicator) return notify("error", "ไม่พบตัวชี้วัดที่เลือก");
+    const num = entryNumerator.trim() ? Number(entryNumerator) : null;
+    const den = entryDenominator.trim() ? Number(entryDenominator) : null;
+    const value = entryValue.trim() ? Number(entryValue) : null;
+    if (entryValue.trim() && !Number.isFinite(value)) return notify("error", "ค่าผลลัพธ์ต้องเป็นตัวเลข");
+    if ((entryNumerator.trim() && !Number.isFinite(num)) || (entryDenominator.trim() && !Number.isFinite(den))) return notify("error", "ตัวตั้งและตัวหารต้องเป็นตัวเลข");
+    if (num !== null && den !== null && den === 0) return notify("error", "ตัวหารต้องไม่เป็นศูนย์");
+    if (value === null && (num === null || den === null)) return notify("error", "กรุณากรอกค่าผลลัพธ์ หรือตัวตั้งและตัวหารให้ครบ");
+    const payload = {
+      department_id: profile.id, indicator_id: selectedIndicator, fiscal_year_id: fy.id, month_index: selectedMonth,
+      value_numeric: value ?? (num !== null && den ? (indicator.aggregation_kind === "percentage" ? num / den * 100 : num / den) : null),
+      numerator: num, denominator: den, entry_status: "entered", note: entryNote.trim() || null, updated_at: new Date().toISOString()
+    };
+    setLoading(true);
+    try {
+      const { error } = await supabase.from("indicator_entries").upsert(payload, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
+      if (error) throw error;
+      notify("success", "บันทึกข้อมูลและประวัติการแก้ไขเรียบร้อย");
+      setEntryValue(""); setEntryNumerator(""); setEntryDenominator(""); setEntryNote("");
+      await loadWorkspace(profile);
+    } catch (e: any) { notify("error", e.message || "บันทึกข้อมูลไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const importWorkbook = async (file?: File) => {
+    if (!file || profile?.type !== "central") return;
+    setImportBusy(true);
+    try {
+      const parsed = await parseIndicatorWorkbook(file);
+      if (!parsed.length) throw new Error("ไม่พบรายการตัวชี้วัดในไฟล์");
+      const { data: inserted, error } = await supabase.from("indicators").upsert(parsed, { onConflict: "scope,source_sheet,source_row" }).select("id,scope,source_sheet,source_code,name,aggregation_kind,formula_numerator,formula_denominator");
+      if (error) throw error;
+      const { data: deptData, error: deptError } = await supabase.from("departments").select("id,source_sheet,is_ipd,department_type");
+      if (deptError) throw deptError;
+      const links: any[] = [];
+      for (const ind of inserted || []) {
+        if (ind.scope !== "department") continue;
+        const targets = ind.source_sheet === "IPD"
+          ? (deptData || []).filter((d: any) => d.is_ipd)
+          : (deptData || []).filter((d: any) => d.department_type === "unit" && d.source_sheet === ind.source_sheet);
+        for (const d of targets) links.push({ department_id: d.id, indicator_id: ind.id, is_enabled: true });
+      }
+      for (let i=0;i<links.length;i+=500) {
+        const { error: linkErr } = await supabase.from("department_indicators").upsert(links.slice(i,i+500), { onConflict: "department_id,indicator_id" });
+        if (linkErr) throw linkErr;
+      }
+      const central = (inserted || []).filter((x: any) => x.scope === "central");
+      const deptMetrics = (inserted || []).filter((x: any) => x.scope === "department");
+      const candidateMap = new Map<string, any>();
+      for (const c of central) {
+        const key = normalize(c.name);
+        for (const d of deptMetrics) {
+          if (normalize(d.name) !== key) continue;
+          const targetDepartments = indDepartments(d.source_sheet, deptData || []);
+          const method = c.aggregation_kind === "percentage" && c.formula_numerator && c.formula_denominator ? "sum_components"
+            : c.aggregation_kind === "count" ? "sum_values" : "latest";
+          for (const dep of targetDepartments) {
+            const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: false, review_note: "จับคู่จากชื่อที่ตรงกัน รอผู้ดูแลตรวจสอบนิยามและตัวหารก่อนอนุมัติ" };
+            candidateMap.set(\`\${dep.id}:\${d.id}:\${c.id}\`, row);
+          }
+        }
+      }
+      const candidates = [...candidateMap.values()];
+      for (let i=0;i<candidates.length;i+=300) {
+        const { error: mapErr } = await supabase.from("indicator_mappings").upsert(candidates.slice(i,i+300), { onConflict: "source_department_id,source_indicator_id,central_indicator_id", ignoreDuplicates: true });
+        if (mapErr) throw mapErr;
+      }
+      notify("success", \`นำเข้ารายการ \${inserted?.length || parsed.length} รายการ และผูกกับหน่วยงาน \${links.length} รายการแล้ว (ยังรอตรวจสอบก่อนใช้คำนวณ)\`);
+      await loadWorkspace(profile);
+    } catch (e: any) { notify("error", e.message || "นำเข้า Excel ไม่สำเร็จ"); }
+    finally { setImportBusy(false); }
+  };
+
+  function indDepartments(sheet: string, all: any[]) {
+    return sheet === "IPD" ? all.filter(d => d.is_ipd) : all.filter(d => d.department_type === "unit" && d.source_sheet === sheet);
+  }
+
+  const reviewMapping = async (mapping: any, approved: boolean) => {
+    try {
+      const { error } = await supabase.from("indicator_mappings").update({
+        approved, validated_by_department_id: profile?.id, validated_at: new Date().toISOString(),
+        review_note: approved ? "ผู้ดูแลอนุมัติหลังตรวจสอบนิยามแล้ว" : "ไม่อนุมัติการรวมผล"
+      }).eq("id", mapping.id);
+      if (error) throw error;
+      setMappings(prev => prev.map(m => m.id === mapping.id ? { ...m, approved } : m));
+      notify("success", approved ? "อนุมัติการจับคู่แล้ว" : "ยกเลิกการจับคู่แล้ว");
+    } catch (e: any) { notify("error", e.message || "ปรับสถานะไม่สำเร็จ"); }
+  };
+
+  const exportReport = async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("รายงานตัวชี้วัด");
+    sheet.addRow(["รายงานผลตัวชี้วัดคุณภาพการพยาบาล", \`ปีงบประมาณ \${fy?.year_be || currentFiscalYearBE()}\`]);
+    sheet.addRow(["หน่วยงาน", reportDepartment === "ipd" ? "IPD รวม 12 หอ" : reportDepartment === "all" ? "ทุกหน่วยงาน" : departments.find(d=>d.id===reportDepartment)?.name || profile?.name]);
+    sheet.addRow(["รหัส","ตัวชี้วัด","เป้าหมาย",...monthLabels,"สรุป"]);
+    const reportIndicators = reportDepartment === "self" || reportDepartment === profile?.id ? deptIndicators : indicators.filter(i => i.scope === "department");
+    for (const ind of reportIndicators) {
+      const rows = (profile?.type === "central" ? allEntries : entries).filter(e => e.indicator_id === ind.id &&
+        (reportDepartment === "ipd" ? departments.find(d=>d.id===e.department_id)?.is_ipd : reportDepartment === "all" ? true : reportDepartment === "self" || reportDepartment === profile?.id ? e.department_id === profile?.id : e.department_id === reportDepartment));
+      const vals = monthLabels.map((_,idx) => {
+        const es = rows.filter(e=>e.month_index===idx+1);
+        if (!es.length) return "–";
+        if (ind.aggregation_kind === "count") return es.reduce((s,e)=>s+(e.value_numeric||0),0);
+        if (["percentage","rate"].includes(ind.aggregation_kind)) {
+          const n=es.reduce((s,e)=>s+(e.numerator||0),0), d=es.reduce((s,e)=>s+(e.denominator||0),0);
+          return d ? Number((n/d*(ind.aggregation_kind==="percentage"?100:1)).toFixed(2)) : "–";
+        }
+        return fmt(valueOf(es.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||"")).at(-1)));
+      });
+      let total: any = "–";
+      if (ind.aggregation_kind === "count") total = rows.reduce((s,e)=>s+(e.value_numeric||0),0);
+      else if (["percentage","rate"].includes(ind.aggregation_kind)) {
+        const n=rows.reduce((s,e)=>s+(e.numerator||0),0), d=rows.reduce((s,e)=>s+(e.denominator||0),0);
+        total = d ? Number((n/d*(ind.aggregation_kind==="percentage"?100:1)).toFixed(2)) : "–";
+      } else if (rows.length) total = valueOf(rows.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||"")).at(-1));
+      sheet.addRow([ind.source_code,ind.name,ind.target_text||"",...vals,total]);
+    }
+    sheet.columns = [{width:12},{width:65},{width:18},...monthLabels.map(()=>({width:12})),{width:14}];
+    sheet.getRow(3).font = { bold:true, color:{argb:"FFFFFFFF"} };
+    sheet.getRow(3).fill = { type:"pattern",pattern:"solid",fgColor:{argb:"FF0F766E"} };
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=\`NQA_FY\${fy?.year_be||currentFiscalYearBE()}_report.xlsx\`; a.click(); URL.revokeObjectURL(url);
+  };
+
+  const navItems: {id:Page;label:string;icon:any;centralOnly?:boolean}[] = [
+    {id:"dashboard",label:"ภาพรวมคุณภาพ",icon:LayoutDashboard},
+    {id:"entry",label:"บันทึกตัวชี้วัด",icon:ClipboardList},
+    {id:"reports",label:"รายงานและส่งออก",icon:BarChart3},
+    {id:"catalog",label:"ทะเบียนตัวชี้วัด",icon:BookOpenCheck,centralOnly:true},
+    {id:"settings",label:"ตั้งค่าระบบ",icon:Settings2,centralOnly:true},
+  ];
+
+  if (bootLoading) return <div className="min-h-screen grid place-items-center text-slate-500"><Loader2 className="animate-spin mr-2" /> กำลังเตรียมระบบ NQA...</div>;
+
+  if (!initialized) return <AuthShell>
+    <div className="mb-7 text-center"><div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-teal-700 text-white"><ShieldCheck size={28}/></div><h1 className="text-2xl font-bold text-slate-900">เริ่มต้นระบบ NQA</h1><p className="mt-2 text-sm text-slate-500">กำหนดรหัสผ่านเริ่มต้นสำหรับหน่วยงานทั้งหมด</p></div>
+    <label className="mb-2 block text-sm font-medium text-slate-700">รหัสผ่านเริ่มต้น (ใช้ร่วมกันทุกหน่วยงาน)</label>
+    <input className="field" type="password" value={setupPassword} onChange={e=>setSetupPassword(e.target.value)} placeholder="อย่างน้อย 4 ตัวอักษร" />
+    <p className="mt-2 text-xs leading-5 text-slate-500">ระบบจะจัดเก็บเฉพาะรหัสผ่านที่ผ่านการเข้ารหัส และบังคับให้แต่ละหน่วยงานเปลี่ยนรหัสผ่านหลังเข้าสู่ระบบครั้งแรก</p>
+    <button className="btn-primary mt-5 w-full" disabled={loading} onClick={doBootstrap}>{loading?<Loader2 className="animate-spin" size={17}/>:<ShieldCheck size={17}/>} ตั้งค่าระบบ</button>
+  </AuthShell>;
+
+  if (!profile || !token) return <AuthShell>
+    <div className="mb-7 text-center"><div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-teal-700 text-white"><Stethoscope size={28}/></div><div className="text-xs font-semibold uppercase tracking-[.22em] text-teal-700">Nursing Quality Assurance</div><h1 className="mt-2 text-2xl font-bold text-slate-900">ระบบประกันคุณภาพทางการพยาบาล</h1><p className="mt-2 text-sm text-slate-500">โรงพยาบาลสมเด็จพระยุพราชสว่างแดนดิน</p></div>
+    <label className="mb-2 block text-sm font-medium text-slate-700">หน่วยงาน</label>
+    <select className="field" value={loginDepartment} onChange={e=>setLoginDepartment(e.target.value)}><option value="">เลือกหน่วยงาน</option>{departments.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select>
+    <label className="mb-2 mt-4 block text-sm font-medium text-slate-700">รหัสผ่านหน่วยงาน</label>
+    <input className="field" type="password" value={loginPassword} onChange={e=>setLoginPassword(e.target.value)} onKeyDown={e=>e.key==="Enter"&&doLogin()} placeholder="กรอกรหัสผ่าน" />
+    <button className="btn-primary mt-5 w-full" disabled={loading} onClick={doLogin}>{loading?<Loader2 className="animate-spin" size={17}/>:<LockKeyhole size={17}/>} เข้าสู่ระบบ</button>
+    <p className="mt-5 text-center text-xs leading-5 text-slate-400">ใช้รหัสผ่านเฉพาะหน่วยงาน · ข้อมูลบันทึกย้อนหลังได้ · ทุกการแก้ไขมีประวัติ</p>
+  </AuthShell>;
+
+  if (forcePasswordChange) return <AuthShell>
+    <div className="mb-6 text-center"><div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-amber-100 text-amber-700"><LockKeyhole size={26}/></div><h1 className="text-xl font-bold">เปลี่ยนรหัสผ่านก่อนใช้งาน</h1><p className="mt-2 text-sm text-slate-500">{profile.name} · เพื่อความปลอดภัย กรุณากำหนดรหัสผ่านใหม่อย่างน้อย 8 ตัวอักษร</p></div>
+    <label className="mb-2 block text-sm font-medium">รหัสผ่านใหม่</label><input className="field" type="password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} />
+    <label className="mb-2 mt-4 block text-sm font-medium">ยืนยันรหัสผ่านใหม่</label><input className="field" type="password" value={confirmPassword} onChange={e=>setConfirmPassword(e.target.value)} />
+    <button className="btn-primary mt-5 w-full" onClick={doChangePassword} disabled={loading}>{loading?<Loader2 className="animate-spin" size={17}/>:<Check size={17}/>} บันทึกรหัสผ่านใหม่</button>
+    <button className="btn-secondary mt-3 w-full" onClick={logout}>ออกจากระบบ</button>
+  </AuthShell>;
+
+  const central = profile.type === "central";
+  const pageTitle = navItems.find(n=>n.id===page)?.label || "ภาพรวมคุณภาพ";
+
+  return <div className="min-h-screen bg-[#f5f8fa] text-slate-800">
+    {toast && <div className={\`fixed right-4 top-4 z-[100] flex max-w-md items-center gap-3 rounded-xl border bg-white px-4 py-3 shadow-lg \${toast.type==="error"?"border-rose-200":toast.type==="success"?"border-emerald-200":"border-sky-200"}\`}>
+      {toast.type==="error"?<AlertCircle className="text-rose-600" size={19}/>:toast.type==="success"?<CheckCircle2 className="text-emerald-600" size={19}/>:<Activity className="text-sky-600" size={19}/>}
+      <span className="text-sm">{toast.text}</span><button onClick={()=>setToast(null)} className="ml-2 text-slate-400"><X size={16}/></button>
+    </div>}
+    <div className="flex min-h-screen">
+      {mobileMenu && <div className="fixed inset-0 z-40 bg-slate-950/40 lg:hidden" onClick={()=>setMobileMenu(false)}/>}
+      <aside className={\`fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 \${mobileMenu?"translate-x-0":"-translate-x-full"}\`}>
+        <div className="flex items-center gap-3 border-b border-slate-100 px-6 py-5"><div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-700 text-white"><Stethoscope size={21}/></div><div><div className="font-bold tracking-tight text-slate-900">NQA <span className="text-teal-700">SWD</span></div><div className="text-[10px] font-semibold uppercase tracking-[.16em] text-slate-400">Nursing Quality Assurance</div></div></div>
+        <div className="px-4 pt-5"><div className="rounded-xl bg-teal-50 p-3"><div className="flex items-center gap-2 text-xs font-semibold text-teal-800"><Building2 size={14}/>{central?"กลุ่มการพยาบาล":"หน่วยงานที่เข้าสู่ระบบ"}</div><div className="mt-1 text-sm font-semibold text-slate-800">{profile.name}</div><div className="mt-1 text-[11px] text-teal-700">{fy?.year_be ? \`ปีงบประมาณ \${fy.year_be}\` : \`ปีงบประมาณ \${currentFiscalYearBE()}\`}</div></div></div>
+        <nav className="flex-1 space-y-1 px-3 py-5">{navItems.filter(n=>!n.centralOnly||central).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>{setPage(item.id);setMobileMenu(false);}} className={\`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition \${page===item.id?"bg-teal-700 text-white shadow-sm":"text-slate-600 hover:bg-slate-100"}\`}><Icon size={18}/>{item.label}{page===item.id&&<ArrowRight className="ml-auto" size={15}/>}</button>;})}</nav>
+        <div className="border-t border-slate-100 p-4"><button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"><LogOut size={18}/>ออกจากระบบ</button><div className="mt-3 px-3 text-[10px] text-slate-400">NQA · SWDCPH · FY2570</div></div>
+      </aside>
+
+      <main className="min-w-0 flex-1">
+        <header className="sticky top-0 z-30 flex h-[72px] items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:px-8">
+          <div className="flex items-center gap-3"><button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div><h1 className="text-lg font-bold text-slate-900">{pageTitle}</h1><p className="hidden text-xs text-slate-400 sm:block">ระบบติดตามและประเมินผลคุณภาพการพยาบาล</p></div></div>
+          <div className="flex items-center gap-3"><div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 sm:flex"><span className="h-2 w-2 rounded-full bg-emerald-500"/><span>ระบบพร้อมใช้งาน</span></div><div className="hidden h-8 w-px bg-slate-200 sm:block"/><div className="text-right"><div className="text-xs font-semibold text-slate-800">{profile.name}</div><div className="text-[10px] text-slate-400">{central?"ผู้ดูแลกลุ่มการพยาบาล":"ผู้บันทึกข้อมูลหน่วยงาน"}</div></div><div className="grid h-9 w-9 place-items-center rounded-full bg-teal-100 text-sm font-bold text-teal-800">{profile.name.slice(0,1)}</div></div>
+        </header>
+
+        <div className="mx-auto max-w-[1500px] space-y-6 p-4 md:p-8">
+          {page==="dashboard" && <>
+            <div className="flex flex-wrap items-end justify-between gap-3"><div><div className="text-sm font-semibold text-slate-500">สรุปผลการดำเนินงาน</div><div className="mt-1 text-xl font-bold text-slate-900">{central?"ภาพรวมตัวชี้วัดกลุ่มการพยาบาล":profile.name}</div><div className="mt-1 text-xs text-slate-400">รอบรายงาน {monthLabels[selectedMonth-1]} · ปีงบประมาณ {fy?.year_be || currentFiscalYearBE()}</div></div><div className="flex items-center gap-2"><select className="field !w-auto !py-2" value={selectedMonth} onChange={e=>setSelectedMonth(Number(e.target.value))}>{monthLabels.map((m,i)=><option key={m} value={i+1}>{m}</option>)}</select><button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div></div>
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+              <MetricCard title="ตัวชี้วัดที่ต้องรายงาน" value={dueStats.total} caption="ตามรอบการรายงานในเดือนนี้" icon={Gauge}/>
+              <MetricCard title="บรรลุเป้าหมาย" value={dueStats.passed} caption="จากรายการที่บันทึกแล้ว" icon={CheckCircle2} tone="teal"/>
+              <MetricCard title="ไม่บรรลุเป้าหมาย" value={dueStats.failed} caption="ต้องติดตามและวิเคราะห์" icon={XCircle} tone="rose"/>
+              <MetricCard title="ยังไม่บันทึก" value={dueStats.missing} caption="รายการที่ถึงกำหนดรายงาน" icon={AlertCircle} tone="amber"/>
+              <MetricCard title="ความครบถ้วน" value={\`\${dueStats.rate}%\`} caption={\`\${dueStats.recorded} / \${dueStats.total} รายการ\`} icon={Activity} tone="blue"/>
+            </div>
+            <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]">
+              <Card className="p-5"><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900">ความครบถ้วนการรายงาน</h2><p className="mt-1 text-xs text-slate-400">แสดงเฉพาะตัวชี้วัดที่มีรอบรายงานตรงกับเดือนที่เลือก</p></div><span className="pill bg-teal-50 text-teal-700">{dueStats.rate}%</span></div><div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600 transition-all" style={{width:\`\${dueStats.rate}%\`}}/></div><div className="mt-4 grid grid-cols-3 gap-3 text-center"><div><div className="text-xl font-bold text-emerald-700">{dueStats.recorded}</div><div className="text-xs text-slate-400">บันทึกแล้ว</div></div><div><div className="text-xl font-bold text-rose-600">{dueStats.failed}</div><div className="text-xs text-slate-400">ไม่ผ่านเกณฑ์</div></div><div><div className="text-xl font-bold text-amber-600">{dueStats.missing}</div><div className="text-xs text-slate-400">ยังไม่บันทึก</div></div></div></Card>
+              <Card className="p-5"><div className="flex items-center gap-2"><CalendarDays className="text-teal-700" size={18}/><h2 className="font-bold text-slate-900">สถานะรอบการรายงาน</h2></div><div className="mt-4 space-y-3">{[{label:"รายเดือน",count:deptIndicators.filter(i=>i.schedule_type==="monthly").length},{label:"มกราคม / กรกฎาคม",count:deptIndicators.filter(i=>i.schedule_type==="january_july").length},{label:"รายปี / ตามรอบเฉพาะ",count:deptIndicators.filter(i=>["annual","custom"].includes(i.schedule_type)).length},{label:"รอระบุความถี่จากต้นฉบับ",count:deptIndicators.filter(i=>i.schedule_type==="unspecified").length}].map(x=><div key={x.label} className="flex items-center justify-between text-sm"><span className="text-slate-600">{x.label}</span><span className="font-semibold text-slate-800">{x.count}</span></div>)}</div><p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">รายการที่ยังไม่กำหนดรอบจะแสดงเป็น “–” และไม่นำไปคิดเป็นข้อมูลศูนย์หรือความครบถ้วนจนกว่าจะกำหนดรอบรายงาน</p></Card>
+            </div>
+            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.source_sheet===d.source_sheet).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):0;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={\`pill \${pct===100?"bg-emerald-50 text-emerald-700":pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}\`}>{pct}%</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={\`pill shrink-0 \${badgeClass(s)}\`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
+          </>}
+
+          {page==="entry" && <div className="space-y-5">
+            {central ? <Card className="p-8 text-center"><ShieldCheck className="mx-auto text-teal-700" size={32}/><h2 className="mt-3 font-bold">บัญชีกลุ่มการพยาบาลเป็นผู้ดูแลภาพรวม</h2><p className="mt-2 text-sm text-slate-500">การบันทึกผลดำเนินการโดยแต่ละหน่วยงาน กลุ่มการพยาบาลสามารถติดตาม ตรวจสอบ และดาวน์โหลดรายงานได้</p></Card> : <>
+              <Card className="p-5"><div className="grid gap-4 md:grid-cols-[1fr_220px]"><div><label className="mb-2 block text-sm font-semibold">เลือกตัวชี้วัด</label><select className="field" value={selectedIndicator} onChange={e=>setSelectedIndicator(e.target.value)}><option value="">เลือกตัวชี้วัดที่ต้องการบันทึก</option>{deptIndicators.map(i=><option key={i.id} value={i.id}>{i.source_code} · {i.name}</option>)}</select></div><div><label className="mb-2 block text-sm font-semibold">เดือนรายงาน</label><select className="field" value={selectedMonth} onChange={e=>setSelectedMonth(Number(e.target.value))}>{monthLabels.map((m,i)=><option key={m} value={i+1}>{m}</option>)}</select></div></div></Card>
+              {selectedIndicator&&(()=>{const ind=deptIndicators.find(i=>i.id===selectedIndicator)!;const old=entries.find(e=>e.indicator_id===selectedIndicator&&e.month_index===selectedMonth);return <Card className="p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="text-xs font-semibold text-teal-700">{ind.source_code} · มิติที่ {ind.dimension_no||"–"}</div><h2 className="mt-1 text-lg font-bold">{ind.name}</h2><p className="mt-2 text-sm text-slate-500">เป้าหมาย: <span className="font-semibold text-slate-800">{ind.target_text||"รอตรวจสอบ"}</span> · ความถี่: {ind.frequency_label||"ยังไม่ระบุ"}</p></div>{old&&<span className="pill bg-sky-50 text-sky-700">มีข้อมูลเดิม · แก้ไขได้</span>}</div>
+                <div className="mt-6 grid gap-4 md:grid-cols-2">{ind.formula_numerator&&<div><label className="mb-2 block text-sm font-medium">ตัวตั้ง · {ind.formula_numerator}</label><input className="field" type="number" value={entryNumerator} onChange={e=>setEntryNumerator(e.target.value)} placeholder="กรอกตัวตั้ง"/></div>}{ind.formula_denominator&&<div><label className="mb-2 block text-sm font-medium">ตัวหาร · {ind.formula_denominator}</label><input className="field" type="number" value={entryDenominator} onChange={e=>setEntryDenominator(e.target.value)} placeholder="กรอกตัวหาร"/></div>}<div><label className="mb-2 block text-sm font-medium">ค่าผลลัพธ์ {ind.aggregation_kind==="percentage"?"(ร้อยละ)":""}</label><input className="field" type="number" value={entryValue} onChange={e=>setEntryValue(e.target.value)} placeholder="กรอกค่าผลลัพธ์"/></div><div><label className="mb-2 block text-sm font-medium">หมายเหตุ / เหตุผลการแก้ไขย้อนหลัง</label><input className="field" value={entryNote} onChange={e=>setEntryNote(e.target.value)} placeholder="ระบุรายละเอียด (ถ้ามี)"/></div></div>
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><div className="text-xs text-slate-400">ทุกครั้งที่บันทึกหรือแก้ไข ระบบจะเก็บประวัติก่อนและหลังการเปลี่ยนแปลง</div><button className="btn-primary" disabled={loading} onClick={saveEntry}><Save size={16}/>บันทึกผลตัวชี้วัด</button></div></Card>;})()}
+              <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ข้อมูลที่บันทึกในเดือน {monthLabels[selectedMonth-1]}</h2></div><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัด</th><th className="px-3 py-3 text-right">ผลลัพธ์</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{deptIndicators.map(i=>{const e=entries.find(x=>x.indicator_id===i.id&&x.month_index===selectedMonth);const status=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><button className="text-left font-medium text-slate-800 hover:text-teal-700" onClick={()=>setSelectedIndicator(i.id)}>{i.name}</button><div className="text-xs text-slate-400">{i.source_code}</div></td><td className="px-3 py-3 text-right tabular-nums">{fmt(valueOf(e))}</td><td className="px-3 py-3">{i.target_text||"–"}</td><td className="px-5 py-3 text-right"><span className={\`pill \${badgeClass(status)}\`}>{status==="missing"?"–":statusLabel(status)}</span></td></tr>;})}</tbody></table></div></Card>
+            </>}
+          </div>}
+
+          {page==="reports" && <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h2 className="font-bold">รายงานผลตัวชี้วัด ปีงบประมาณ {fy?.year_be||currentFiscalYearBE()}</h2><p className="mt-1 text-xs text-slate-400">แสดงข้อมูล ตุลาคม–กันยายน · ไม่บันทึกแสดงเป็น “–” ไม่ตีความเป็นศูนย์</p></div><div className="flex flex-wrap gap-2"><select className="field !w-auto" value={reportDepartment} onChange={e=>setReportDepartment(e.target.value)}>{central?<><option value="all">ทุกหน่วยงาน</option><option value="ipd">IPD รวม 12 หอ</option>{departments.filter(d=>d.department_type==="unit").map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</>:<option value="self">{profile.name}</option>}</select><button className="btn-primary" onClick={exportReport}><ArrowDownToLine size={16}/>Excel</button></div></div>
+            <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!).at(-1)));});let total:any="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!).at(-1)));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div>
+          </Card>}
+
+          {page==="catalog" && <div className="space-y-5">
+            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">ทะเบียนตัวชี้วัดจากไฟล์ต้นฉบับ</h2><p className="mt-1 text-xs text-slate-400">รายการนำเข้าจะอยู่ในสถานะรอตรวจสอบจนกว่าผู้ดูแลจะยืนยันความถูกต้อง</p></div><label className="btn-primary cursor-pointer"><CloudUpload size={16}/>{importBusy?"กำลังนำเข้า...":"นำเข้า Excel"}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={importBusy} onChange={e=>{const f=e.target.files?.[0];if(f)importWorkbook(f);e.currentTarget.value="";}}/></label></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-500">ตัวชี้วัดทั้งหมด</div><div className="mt-1 text-2xl font-bold">{indicators.length}</div></div><div className="rounded-xl bg-amber-50 p-3"><div className="text-xs text-amber-700">รอตรวจสอบ</div><div className="mt-1 text-2xl font-bold text-amber-800">{indicators.filter(i=>i.review_status==="pending_review").length}</div></div><div className="rounded-xl bg-emerald-50 p-3"><div className="text-xs text-emerald-700">อนุมัติแล้ว</div><div className="mt-1 text-2xl font-bold text-emerald-800">{indicators.filter(i=>i.review_status==="approved").length}</div></div></div></Card>
+            <Card className="overflow-hidden"><div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาชื่อตัวชี้วัดหรือรหัส"/></div><select className="field !w-auto" value={catalogFilter} onChange={e=>setCatalogFilter(e.target.value)}><option value="all">ทุกมิติ</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>มิติที่ {n}</option>)}</select></div><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">รหัส / ชื่อ</th><th className="px-3 py-3 text-left">แหล่งข้อมูล</th><th className="px-3 py-3 text-left">เป้าหมาย / ความถี่</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{filteredDeptIndicators.length?filteredDeptIndicators.map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><div className="font-semibold">{i.source_code} · {i.name}</div><div className="mt-1 text-xs text-slate-400">มิติที่ {i.dimension_no||"–"}</div></td><td className="px-3 py-3 text-xs text-slate-500">{i.source_sheet} · แถว {i.source_row}</td><td className="px-3 py-3 text-xs">{i.target_text||"–"}<div className="mt-1 text-slate-400">{i.frequency_label||"ไม่ระบุรอบ"}</div></td><td className="px-5 py-3 text-right"><span className="pill bg-amber-50 text-amber-700">รอตรวจสอบ</span></td></tr>):<tr><td colSpan={4} className="p-10 text-center text-slate-400">ยังไม่มีข้อมูลตัวชี้วัด กรุณานำเข้าไฟล์ Excel ต้นฉบับ</td></tr>}</tbody></table></div></Card>
+            <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตรวจสอบการจับคู่ตัวชี้วัดกลุ่มการพยาบาล</h2><p className="mt-1 text-xs text-slate-400">การจับคู่จากชื่อเหมือนกันเป็นเพียงข้อเสนอ ยังไม่รวมผลจนกว่าจะอนุมัติ</p></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัดหน่วยงาน</th><th className="px-3 py-3 text-left">ตัวชี้วัดกลุ่มการ</th><th className="px-3 py-3 text-left">วิธีรวมผล</th><th className="px-5 py-3 text-right">ดำเนินการ</th></tr></thead><tbody>{mappings.map(m=><tr key={m.id} className="border-t border-slate-100"><td className="px-5 py-3">{m.source_indicator?.name||"–"}<div className="text-xs text-slate-400">{m.source_indicator?.source_sheet}</div></td><td className="px-3 py-3">{m.central_indicator?.name||"–"}</td><td className="px-3 py-3 text-xs">{m.aggregation_method}</td><td className="px-5 py-3 text-right">{m.approved?<span className="pill bg-emerald-50 text-emerald-700">อนุมัติแล้ว</span>:<div className="flex justify-end gap-2"><button className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs text-rose-700" onClick={()=>reviewMapping(m,false)}>ไม่อนุมัติ</button><button className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white" disabled={m.aggregation_method==="latest"} onClick={()=>reviewMapping(m,true)}>อนุมัติ</button></div>}</td></tr>)}{!mappings.length&&<tr><td colSpan={4} className="p-8 text-center text-slate-400">ยังไม่มีข้อเสนอการจับคู่ · นำเข้าไฟล์ Excel ก่อน</td></tr>}</tbody></table></div></Card>
+          </div>}
+
+          {page==="settings" && <div className="grid gap-5 xl:grid-cols-2">
+            <Card className="p-5"><div className="flex items-center gap-2"><ShieldCheck className="text-teal-700"/><h2 className="font-bold">ความปลอดภัยและสิทธิ์</h2></div><div className="mt-4 space-y-3 text-sm"><div className="flex justify-between border-b border-slate-100 pb-3"><span className="text-slate-500">รูปแบบการเข้าสู่ระบบ</span><span className="font-semibold">เลือกหน่วยงาน + รหัสผ่าน</span></div><div className="flex justify-between border-b border-slate-100 pb-3"><span className="text-slate-500">ระยะเวลา Session</span><span className="font-semibold">12 ชั่วโมง</span></div><div className="flex justify-between border-b border-slate-100 pb-3"><span className="text-slate-500">การจัดเก็บรหัสผ่าน</span><span className="font-semibold text-emerald-700">Hash (bcrypt)</span></div><div className="flex justify-between"><span className="text-slate-500">ประวัติการแก้ไข</span><span className="font-semibold text-emerald-700">บันทึกก่อน–หลังอัตโนมัติ</span></div></div></Card>
+            <Card className="p-5"><div className="flex items-center gap-2"><Users className="text-teal-700"/><h2 className="font-bold">หน่วยงานในระบบ</h2></div><div className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-xl bg-slate-50 p-4"><div className="text-xs text-slate-500">หน่วยงานทั้งหมด</div><div className="mt-1 text-2xl font-bold">{departments.filter(d=>d.department_type==="unit").length}</div></div><div className="rounded-xl bg-slate-50 p-4"><div className="text-xs text-slate-500">หอผู้ป่วยใน (IPD)</div><div className="mt-1 text-2xl font-bold">{departments.filter(d=>d.is_ipd).length}</div></div></div><div className="mt-4 max-h-64 space-y-2 overflow-auto scrollbar-thin">{departments.map(d=><div key={d.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-sm"><span>{d.name}</span>{d.is_ipd&&<span className="pill bg-blue-50 text-blue-700">IPD</span>}</div>)}</div></Card>
+            <Card className="p-5 xl:col-span-2"><div className="flex items-center gap-2"><LockKeyhole className="text-teal-700"/><h2 className="font-bold">เปลี่ยนรหัสผ่านหน่วยงานที่เข้าสู่ระบบ</h2></div><p className="mt-2 text-sm text-slate-500">เปลี่ยนรหัสผ่านของหน่วยงานปัจจุบันได้จากส่วนนี้ ส่วนการรีเซ็ตรหัสผ่านหน่วยงานอื่นจะเปิดให้ผู้ดูแลดำเนินการในขั้นตอนจัดการผู้ใช้</p><button className="btn-secondary mt-4" onClick={()=>setForcePasswordChange(true)}><PencilLine size={16}/>เปลี่ยนรหัสผ่านของหน่วยงานนี้</button></Card>
+          </div>}
+        </div>
+      </main>
+    </div>
+  </div>;
+}
+
+function AuthShell({ children }: { children: React.ReactNode }) {
+  return <div className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-teal-50 via-slate-50 to-slate-100 p-4"><div className="w-full max-w-[460px] rounded-3xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/70 sm:p-9">{children}<div className="mt-8 border-t border-slate-100 pt-4 text-center text-[11px] text-slate-400">NQA · Nursing Quality Assurance · SWDCPH</div></div></div>;
+}
