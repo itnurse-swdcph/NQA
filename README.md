@@ -18,7 +18,7 @@
 Set the two Vite variables from `.env.example` in the hosting provider, then run `npm run build`. The publishable key is intended for the browser; never put a Supabase service-role key in frontend variables.
 
 ## First-time access
-On the first visit, the setup screen initializes department credentials using a password entered by the administrator. Only bcrypt hashes are stored. Every department is required to change the initial password on first login (minimum 8 characters). Sessions expire after 12 hours.
+Before first use, add an Edge Function secret named `NQA_BOOTSTRAP_SECRET` in Supabase Dashboard → Edge Functions → Secrets. Choose a long random value and enter the same value in the first-run setup screen. The setup screen then initializes department credentials using a password entered by the administrator. Only bcrypt hashes are stored. Every department is required to change the initial password on first login (minimum 8 characters). Sessions expire after 12 hours.
 
 ## Access model
 - 12 IPD wards use the IPD indicator set from the workbook.
