@@ -1,0 +1,2 @@
+alter table public.indicators drop constraint if exists indicators_scope_source_sheet_source_code_key;
+create unique index if not exists indicators_source_identity_idx on public.indicators(scope,source_sheet,source_row);
