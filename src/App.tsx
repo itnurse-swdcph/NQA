@@ -220,13 +220,66 @@ export default function App() {
       const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
       const passed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind, x.indicator.rate_multiplier), x.indicator.target_text) === "pass");
       const failed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind, x.indicator.rate_multiplier), x.indicator.target_text) === "fail");
-      return { total: centralDueRows.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, centralDueRows.length-recorded.length), rate: centralDueRows.length ? Math.round(recorded.length/centralDueRows.length*100) : 0 };
+      return { total: centralDueRows.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, centralDueRows.length-recorded.length), rate: centralDueRows.length ? Math.round(recorded.length/centralDueRows.length*100) : null };
     }
     const recorded = due.filter(i => entryMap.has(i.id) && entryMap.get(i.id)?.entry_status === "entered");
     const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind, i.rate_multiplier), i.target_text) === "pass");
     const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind, i.rate_multiplier), i.target_text) === "fail");
-    return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : 0 };
+    return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : null };
   }, [central, centralDueRows, centralEntryMap, due, entryMap]);
+
+  const dashboardTrend = useMemo(() => {
+    const rows = central ? allEntries : entries;
+    const recorded = new Set(rows.filter(e => e.entry_status === "entered").map(e => `${e.department_id}:${e.indicator_id}:${e.month_index}`));
+    return monthLabels.map((label, index) => {
+      const month = index + 1;
+      let total = 0;
+      let complete = 0;
+      if (central) {
+        for (const department of departments.filter(d => d.department_type === "unit")) {
+          for (const indicator of indicators) {
+            if (indicator.scope !== "department" || indicator.review_status !== "approved" || indicator.source_sheet !== department.source_sheet || !isDueInMonth(indicator, month)) continue;
+            total += 1;
+            if (recorded.has(`${department.id}:${indicator.id}:${month}`)) complete += 1;
+          }
+        }
+      } else {
+        for (const indicator of deptIndicators) {
+          if (!isDueInMonth(indicator, month)) continue;
+          total += 1;
+          if (recorded.has(`${profile?.id}:${indicator.id}:${month}`)) complete += 1;
+        }
+      }
+      return { label, total, complete, rate: total ? Math.round(complete / total * 100) : null };
+    });
+  }, [central, allEntries, entries, departments, indicators, deptIndicators, profile?.id]);
+
+  const dashboardDimensions = useMemo(() => {
+    const labels: Record<number, string> = {
+      1: "ผลลัพธ์ด้านการนำองค์กร",
+      2: "ผลลัพธ์ด้านประสิทธิภาพ",
+      3: "ผลลัพธ์ด้านผู้ใช้บริการ",
+      4: "ผลลัพธ์ด้านบุคลากร",
+      5: "ผลลัพธ์ด้านระบบงานและกระบวนการสำคัญ",
+      6: "ผลลัพธ์ด้านการบริการพยาบาล"
+    };
+    return [1,2,3,4,5,6].map(dimension => {
+      const rows = central
+        ? departments.filter(d => d.department_type === "unit").flatMap(d => indicators
+            .filter(i => i.scope === "department" && i.review_status === "approved" && i.source_sheet === d.source_sheet && i.dimension_no === dimension && isDueInMonth(i, selectedMonth))
+            .map(indicator => ({ departmentId: d.id, indicator })))
+        : due.filter(indicator => indicator.dimension_no === dimension).map(indicator => ({ departmentId: profile?.id || "", indicator }));
+      const recordedRows = rows.filter(x => {
+        const entry = central ? centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`) : entryMap.get(x.indicator.id);
+        return entry?.entry_status === "entered";
+      });
+      const failed = recordedRows.filter(x => {
+        const entry = central ? centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`) : entryMap.get(x.indicator.id);
+        return evaluateTarget(valueOf(entry, x.indicator.aggregation_kind, x.indicator.rate_multiplier), x.indicator.target_text) === "fail";
+      }).length;
+      return { dimension, label: labels[dimension], total: rows.length, recorded: recordedRows.length, failed, rate: rows.length ? Math.round(recordedRows.length / rows.length * 100) : null };
+    });
+  }, [central, departments, indicators, due, selectedMonth, profile?.id, centralEntryMap, entryMap]);
 
   const catalogIndicators = central ? indicators : deptIndicators;
   const filteredDeptIndicators = useMemo(() => catalogIndicators.filter(i =>
@@ -477,13 +530,37 @@ export default function App() {
               <MetricCard title="บรรลุเป้าหมาย" value={dueStats.passed} caption="จากรายการที่บันทึกแล้ว" icon={CheckCircle2} tone="teal"/>
               <MetricCard title="ไม่บรรลุเป้าหมาย" value={dueStats.failed} caption="ต้องติดตามและวิเคราะห์" icon={XCircle} tone="rose"/>
               <MetricCard title="ยังไม่บันทึก" value={dueStats.missing} caption="รายการที่ถึงกำหนดรายงาน" icon={AlertCircle} tone="amber"/>
-              <MetricCard title="ความครบถ้วน" value={`${dueStats.rate}%`} caption={`${dueStats.recorded} / ${dueStats.total} รายการ`} icon={Activity} tone="blue"/>
+              <MetricCard title="ความครบถ้วน" value={dueStats.total ? `${dueStats.rate}%` : "–"} caption={dueStats.total ? `${dueStats.recorded} / ${dueStats.total} รายการ` : "ยังไม่มีตัวชี้วัดที่ถึงกำหนด"} icon={Activity} tone="blue"/>
             </div>
             <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]">
-              <Card className="p-5"><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900">ความครบถ้วนการรายงาน</h2><p className="mt-1 text-xs text-slate-400">แสดงเฉพาะตัวชี้วัดที่มีรอบรายงานตรงกับเดือนที่เลือก</p></div><span className="pill bg-teal-50 text-teal-700">{dueStats.rate}%</span></div><div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600 transition-all" style={{width:`${dueStats.rate}%`}}/></div><div className="mt-4 grid grid-cols-3 gap-3 text-center"><div><div className="text-xl font-bold text-emerald-700">{dueStats.recorded}</div><div className="text-xs text-slate-400">บันทึกแล้ว</div></div><div><div className="text-xl font-bold text-rose-600">{dueStats.failed}</div><div className="text-xs text-slate-400">ไม่ผ่านเกณฑ์</div></div><div><div className="text-xl font-bold text-amber-600">{dueStats.missing}</div><div className="text-xs text-slate-400">ยังไม่บันทึก</div></div></div></Card>
+              <Card className="p-5"><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900">ความครบถ้วนการรายงาน</h2><p className="mt-1 text-xs text-slate-400">แสดงเฉพาะตัวชี้วัดที่มีรอบรายงานตรงกับเดือนที่เลือก</p></div><span className="pill bg-teal-50 text-teal-700">{dueStats.total ? `${dueStats.rate}%` : "–"}</span></div><div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600 transition-all" style={{width:`${dueStats.rate ?? 0}%`}}/></div><div className="mt-4 grid grid-cols-3 gap-3 text-center"><div><div className="text-xl font-bold text-emerald-700">{dueStats.recorded}</div><div className="text-xs text-slate-400">บันทึกแล้ว</div></div><div><div className="text-xl font-bold text-rose-600">{dueStats.failed}</div><div className="text-xs text-slate-400">ไม่ผ่านเกณฑ์</div></div><div><div className="text-xl font-bold text-amber-600">{dueStats.missing}</div><div className="text-xs text-slate-400">ยังไม่บันทึก</div></div></div></Card>
               <Card className="p-5"><div className="flex items-center gap-2"><CalendarDays className="text-teal-700" size={18}/><h2 className="font-bold text-slate-900">สถานะรอบการรายงาน</h2></div><div className="mt-4 space-y-3">{[{label:"รายเดือน",count:deptIndicators.filter(i=>i.schedule_type==="monthly").length},{label:"มกราคม / กรกฎาคม",count:deptIndicators.filter(i=>i.schedule_type==="january_july").length},{label:"รายปี / ตามรอบเฉพาะ",count:deptIndicators.filter(i=>["annual","custom"].includes(i.schedule_type)).length},{label:"รอระบุความถี่จากต้นฉบับ",count:deptIndicators.filter(i=>i.schedule_type==="unspecified").length}].map(x=><div key={x.label} className="flex items-center justify-between text-sm"><span className="text-slate-600">{x.label}</span><span className="font-semibold text-slate-800">{x.count}</span></div>)}</div><p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">รายการที่ยังไม่กำหนดรอบจะแสดงเป็น “–” และไม่นำไปคิดเป็นข้อมูลศูนย์หรือความครบถ้วนจนกว่าจะกำหนดรอบรายงาน</p></Card>
             </div>
-            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.review_status==="approved"&&i.source_sheet===d.source_sheet&&(isDueInMonth(i, selectedMonth))).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):0;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e,ind.aggregation_kind,ind.rate_multiplier),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={`pill ${pct===100?"bg-emerald-50 text-emerald-700":pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}`}>{pct}%</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e,i.aggregation_kind,i.rate_multiplier),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e,i.aggregation_kind),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={`pill shrink-0 ${badgeClass(s)}`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
+            <div className="grid gap-5 xl:grid-cols-[1.2fr_1fr]">
+              <Card className="p-5">
+                <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">แนวโน้มความครบถ้วนรายเดือน</h2><p className="mt-1 text-xs text-slate-400">ปีงบประมาณ ต.ค. – ก.ย. · คำนวณจากตัวชี้วัดที่อนุมัติและถึงรอบรายงาน</p></div><span className="pill bg-slate-100 text-slate-600">12 เดือน</span></div>
+                <div className="mt-5 flex h-36 items-end gap-1.5 sm:gap-2">
+                  {dashboardTrend.map((item,index)=><div key={item.label} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1">
+                    <span className="text-[9px] font-semibold tabular-nums text-slate-500">{item.rate===null?"–":`${item.rate}%`}</span>
+                    <div className="flex h-24 w-full items-end overflow-hidden rounded-t-md bg-slate-100"><div className="w-full rounded-t-md bg-teal-600 transition-all" style={{height:`${item.rate??0}%`}}/></div>
+                    <span className="text-[9px] text-slate-500">{item.label}</span>
+                  </div>)}
+                </div>
+                {!dashboardTrend.some(x=>x.total>0)&&<p className="mt-3 text-center text-xs text-slate-400">ยังไม่มีตัวชี้วัดที่อนุมัติและกำหนดรอบรายงาน จึงยังไม่มีข้อมูลแนวโน้ม</p>}
+              </Card>
+              <Card className="p-5">
+                <div><h2 className="font-bold text-slate-900">ผลการรายงานตาม 6 มิติ</h2><p className="mt-1 text-xs text-slate-400">เดือน {monthLabels[selectedMonth-1]} · แสดงจำนวนที่บันทึกและไม่ผ่านเป้าหมาย</p></div>
+                <div className="mt-4 space-y-3">
+                  {dashboardDimensions.map(item=><div key={item.dimension}>
+                    <div className="mb-1 flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate text-slate-600">มิติ {item.dimension} · {item.label}</span><span className="shrink-0 font-semibold tabular-nums text-slate-700">{item.total? `${item.rate}% · ${item.recorded}/${item.total}` : "–"}</span></div>
+                    <div className="h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600" style={{width:`${item.rate??0}%`}}/></div>
+                    {item.failed>0&&<div className="mt-1 text-[10px] text-rose-600">ไม่ผ่านเกณฑ์ {item.failed} รายการ</div>}
+                  </div>)}
+                </div>
+                {!dashboardDimensions.some(x=>x.total>0)&&<p className="mt-3 text-xs text-slate-400">ยังไม่มีข้อมูลตัวชี้วัดที่ได้รับอนุมัติในรอบนี้</p>}
+              </Card>
+            </div>
+            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.review_status==="approved"&&i.source_sheet===d.source_sheet&&(isDueInMonth(i, selectedMonth))).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):null;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e,ind.aggregation_kind,ind.rate_multiplier),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={`pill ${pct===100?"bg-emerald-50 text-emerald-700":pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}`}>{pct===null?"–":`${pct}%`}</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e,i.aggregation_kind,i.rate_multiplier),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e,i.aggregation_kind),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={`pill shrink-0 ${badgeClass(s)}`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
           </>}
 
           {page==="entry" && <div className="space-y-5">
