@@ -46,7 +46,7 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
   const result: IndicatorRow[] = [];
 
   workbook.eachSheet((sheet) => {
-    const sheetName = sheet.name;
+    const sheetName = sheet.name.trim();
     const isCentral = sheetName === "กลุ่มการ";
     const headerText = [1,2,3,4,5].flatMap(r => {
       const row = sheet.getRow(r);
@@ -68,7 +68,7 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
           candidates.push({ row: r, code: text(values[1]), name: text(values[3]), target: text(values[4]) || null, frequency: text(values[5]) || null, dimension });
         }
       } else if (typeof values[0] === "number" && text(values[1])) {
-        const frequency = ["IC","ICU"," NICU"].includes(sheetName) ? (text(values[3]) || null) : null;
+        const frequency = ["IC","ICU","NICU"].includes(sheetName) ? (text(values[3]) || null) : null;
         candidates.push({ row: r, code: text(values[0]), name: text(values[1]), target: text(values[2]) || null, frequency, dimension });
       }
     }
