@@ -212,12 +212,12 @@ export default function App() {
     if (central) {
       const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
       const passed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind, x.indicator.rate_multiplier), x.indicator.target_text) === "pass");
-      const failed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind), x.indicator.target_text) === "fail");
+      const failed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind, x.indicator.rate_multiplier), x.indicator.target_text) === "fail");
       return { total: centralDueRows.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, centralDueRows.length-recorded.length), rate: centralDueRows.length ? Math.round(recorded.length/centralDueRows.length*100) : 0 };
     }
     const recorded = due.filter(i => entryMap.has(i.id) && entryMap.get(i.id)?.entry_status === "entered");
     const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind, i.rate_multiplier), i.target_text) === "pass");
-    const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind), i.target_text) === "fail");
+    const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind, i.rate_multiplier), i.target_text) === "fail");
     return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : 0 };
   }, [central, centralDueRows, centralEntryMap, due, entryMap]);
 
