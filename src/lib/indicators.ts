@@ -132,9 +132,11 @@ export function evaluateTarget(value: number | null, target: string | null): "pa
   if (gt) return value > Number(gt[1]) ? "pass" : "fail";
   const lt = t.match(/(?:<|น้อยกว่า)\s*(-?\d+(?:\.\d+)?)/);
   if (lt) return value < Number(lt[1]) ? "pass" : "fail";
+  const trailingGe = t.match(/(-?\d+(?:\.\d+)?)≥/);
+  if (trailingGe) return value >= Number(trailingGe[1]) ? "pass" : "fail";
   const eq = t.match(/(?:=|เท่ากับ)\s*(-?\d+(?:\.\d+)?)/);
   if (eq) return value === Number(eq[1]) ? "pass" : "fail";
-  if (/^-?\d+(?:\.\d+)?$/.test(t)) return value >= Number(t) ? "pass" : "fail";
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return Number(t) === 0 ? (value === 0 ? "pass" : "fail") : (value >= Number(t) ? "pass" : "fail");
   return "review";
 }
 
