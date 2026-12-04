@@ -6,6 +6,7 @@ export type IndicatorRow = {
   target_text: string | null;
   frequency_label: string | null;
   schedule_type: "monthly" | "january_july" | "annual" | "custom" | "unspecified";
+  schedule_months: number[];
   dimension_no: number | null;
   formula_numerator: string | null;
   formula_denominator: string | null;
@@ -29,6 +30,20 @@ function scheduleFrom(label: string, hasMonthColumns: boolean): IndicatorRow["sc
   if (v.includes("ม.ค.") && v.includes("ก.ค.")) return "january_july";
   if (v.includes("1ปี") || v.includes("ปีละ") || /^\d{4}-\d{2}-\d{2}/.test(v)) return "annual";
   return "custom";
+}
+
+function scheduleMonthsFor(type: IndicatorRow["schedule_type"], label: string): number[] {
+  if (type === "monthly") return [1,2,3,4,5,6,7,8,9,10,11,12];
+  if (type === "january_july") return [4,10];
+  if (type === "annual") return [12];
+  const v = normalize(label);
+  const tokens: [number, string[]][] = [
+    [1, ["ต.ค.", "ต.ค"]], [2, ["พ.ย.", "พ.ย"]], [3, ["ธ.ค.", "ธ.ค"]],
+    [4, ["ม.ค.", "ม.ค"]], [5, ["ก.พ.", "ก.พ"]], [6, ["มี.ค.", "มี.ค"]],
+    [7, ["เม.ย.", "เม.ย"]], [8, ["พ.ค.", "พ.ค"]], [9, ["มิ.ย.", "มิ.ย"]],
+    [10, ["ก.ค.", "ก.ค"]], [11, ["ส.ค.", "ส.ค"]], [12, ["ก.ย.", "ก.ย"]],
+  ];
+  return tokens.filter(([, aliases]) => aliases.some(alias => v.includes(normalize(alias)))).map(([month]) => month);
 }
 
 function classify(name: string, target: string | null, schedule: IndicatorRow["schedule_type"]): IndicatorRow["aggregation_kind"] {
@@ -103,6 +118,7 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
         target_text: item.target,
         frequency_label: item.frequency,
         schedule_type: schedule,
+        schedule_months: scheduleMonthsFor(schedule, item.frequency || ""),
         dimension_no: item.dimension,
         formula_numerator: numerator,
         formula_denominator: denominator,
