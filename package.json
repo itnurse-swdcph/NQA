@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "seed:indicators": "node scripts/import-indicator-seed.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.57.4",
