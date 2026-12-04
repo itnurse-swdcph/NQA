@@ -2,7 +2,7 @@ insert into public.departments(code,name,department_type,source_sheet,is_ipd,dis
 ('CENTRAL','กลุ่มการพยาบาล','central','กลุ่มการ',false,1),
 ('IC','งานป้องกันและควบคุมการติดเชื้อ (IC)','unit','IC',false,10),
 ('ICU','หอผู้ป่วยหนัก (ICU)','unit','ICU',false,11),
-('NICU','หอผู้ป่วยทารกแรกเกิดระยะวิกฤติ (NICU)','unit',' NICU',false,12),
+('NICU','หอผู้ป่วยทารกแรกเกิดระยะวิกฤติ (NICU)','unit','NICU',false,12),
 ('ER','งานอุบัติเหตุและฉุกเฉิน (ER)','unit','ER',false,13),
 ('OPD','งานผู้ป่วยนอก (OPD)','unit','OPD',false,14),
 ('ANES','งานวิสัญญี (Anes)','unit','Anes',false,15),
