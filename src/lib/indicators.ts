@@ -89,7 +89,9 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
         else if (first.includes("ตัวหาร") || first.toUpperCase().startsWith("B=")) denominator = text(vals[2] || vals[1] || first);
         else if (joined.startsWith("A=") && !numerator) numerator = joined.slice(2).trim();
         else if (joined.startsWith("B=") && !denominator) denominator = joined.slice(2).trim();
-        if (isCentral && r === item.row - 1 && vals[6]) notes.push(text(vals[6]));
+        else if (r > item.row && first && !numerator && /^(จำนวน|ผลรวม|นับจำนวน)/.test(first)) numerator = first;
+        else if (r > item.row && first && numerator && !denominator && /^(จำนวน|ผลรวม|นับจำนวน)/.test(first)) denominator = first;
+        if (isCentral && r === item.row && vals[6]) notes.push(text(vals[6]));
       }
 
       const schedule = scheduleFrom(item.frequency || "", hasMonthColumns);
