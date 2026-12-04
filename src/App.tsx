@@ -260,7 +260,8 @@ export default function App() {
     try {
       const parsed = await parseIndicatorWorkbook(file);
       if (!parsed.length) throw new Error("ไม่พบรายการตัวชี้วัดในไฟล์");
-      const { data: inserted, error } = await supabase.from("indicators").upsert(parsed, { onConflict: "scope,source_sheet,source_row" }).select("id,scope,source_sheet,source_code,name,aggregation_kind,formula_numerator,formula_denominator,rate_multiplier");
+      const importRows = parsed.map(({ review_status, is_active, ...row }) => row);
+      const { data: inserted, error } = await supabase.from("indicators").upsert(importRows, { onConflict: "scope,source_sheet,source_row" }).select("id,scope,source_sheet,source_code,name,aggregation_kind,formula_numerator,formula_denominator,rate_multiplier");
       if (error) throw error;
       const { data: deptData, error: deptError } = await supabase.from("departments").select("id,source_sheet,is_ipd,department_type");
       if (deptError) throw deptError;
