@@ -15,7 +15,7 @@ export type IndicatorRow = {
   rate_multiplier: number;
   source_row: number;
   source_notes: string | null;
-  review_status: "pending_review";
+  review_status: "pending_review" | "approved" | "needs_revision" | "inactive";
   is_active: boolean;
   sort_order: number;
 };
