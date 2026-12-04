@@ -75,6 +75,7 @@ export default function App() {
   const [loginDepartment, setLoginDepartment] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [setupPassword, setSetupPassword] = useState("");
+  const [bootstrapSecret, setBootstrapSecret] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
 
@@ -152,11 +153,12 @@ export default function App() {
   };
 
   const doBootstrap = async () => {
+    if (!bootstrapSecret) return notify("error", "กรุณากรอกรหัส Bootstrap");
     if (setupPassword.length < 4) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 4 ตัวอักษร");
     setLoading(true);
     try {
-      const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword });
-      setInitialized(true); setSetupPassword("");
+      const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword, bootstrapSecret });
+      setInitialized(true); setSetupPassword(""); setBootstrapSecret("");
       notify("success", `ตั้งค่าระบบสำเร็จ เริ่มต้นรหัสผ่านให้ ${result.departmentsProvisioned} หน่วยงาน กรุณาเข้าสู่ระบบและเปลี่ยนรหัสผ่าน`);
     } catch (e: any) { notify("error", e.message || "ตั้งค่าระบบไม่สำเร็จ"); }
     finally { setLoading(false); }
@@ -371,6 +373,7 @@ export default function App() {
 
   if (!initialized) return <AuthShell>
     <div className="mb-7 text-center"><div className="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-2xl bg-teal-700 text-white"><ShieldCheck size={28}/></div><h1 className="text-2xl font-bold text-slate-900">เริ่มต้นระบบ NQA</h1><p className="mt-2 text-sm text-slate-500">กำหนดรหัสผ่านเริ่มต้นสำหรับหน่วยงานทั้งหมด</p></div>
+    <label className="mb-2 block text-sm font-medium text-slate-700">รหัส Bootstrap จากผู้ดูแลระบบ</label><input className="field mb-4" type="password" value={bootstrapSecret} onChange={e=>setBootstrapSecret(e.target.value)} placeholder="NQA_BOOTSTRAP_SECRET"/>
     <label className="mb-2 block text-sm font-medium text-slate-700">รหัสผ่านเริ่มต้น (ใช้ร่วมกันทุกหน่วยงาน)</label>
     <input className="field" type="password" value={setupPassword} onChange={e=>setSetupPassword(e.target.value)} placeholder="อย่างน้อย 4 ตัวอักษร" />
     <p className="mt-2 text-xs leading-5 text-slate-500">ระบบจะจัดเก็บเฉพาะรหัสผ่านที่ผ่านการเข้ารหัส และบังคับให้แต่ละหน่วยงานเปลี่ยนรหัสผ่านหลังเข้าสู่ระบบครั้งแรก</p>
