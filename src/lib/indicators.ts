@@ -12,6 +12,7 @@ export type IndicatorRow = {
   formula_numerator: string | null;
   formula_denominator: string | null;
   aggregation_kind: "count" | "percentage" | "rate" | "latest" | "manual" | "unknown";
+  rate_multiplier: number;
   source_row: number;
   source_notes: string | null;
   review_status: "pending_review";
@@ -19,7 +20,7 @@ export type IndicatorRow = {
   sort_order: number;
 };
 
-const text = (value: unknown) => value === null || value === undefined ? "" : String(value).replace(/\s+/g, " ").trim();
+const text = (value: unknown) => value === null || value === undefined ? "" : (value instanceof Date ? value.toISOString() : String(value)).replace(/\s+/g, " ").trim();
 const normalize = (value: unknown) => text(value).replace(/\s+/g, "").toLowerCase();
 const monthNames = ["ต.ค.","พ.ย.","ธ.ค.","ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย."];
 
@@ -28,7 +29,7 @@ function scheduleFrom(label: string, hasMonthColumns: boolean): IndicatorRow["sc
   if (!v) return hasMonthColumns ? "monthly" : "unspecified";
   if (v.includes("รายเดือน")) return "monthly";
   if (v.includes("ม.ค.") && v.includes("ก.ค.")) return "january_july";
-  if (v.includes("1ปี") || v.includes("ปีละ")) return "annual";
+  if (v.includes("1ปี") || v.includes("ปีละ") || /^\d{4}-\d{2}-\d{2}/.test(v)) return "annual";
   return "custom";
 }
 
@@ -107,6 +108,7 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
         formula_numerator: numerator,
         formula_denominator: denominator,
         aggregation_kind: classify(item.name, item.target, schedule),
+        rate_multiplier: /ต่อ\s*100\s*,\s*000|ต่อ\s*100000/i.test(item.name) ? 100000 : /ต่อ\s*1\s*,\s*000|ต่อ\s*1000/i.test(item.name) ? 1000 : /ต่อ\s*100/i.test(item.name) ? 100 : 1,
         source_row: item.row,
         source_notes: notes.filter(Boolean).join(" | ") || null,
         review_status: "pending_review",
