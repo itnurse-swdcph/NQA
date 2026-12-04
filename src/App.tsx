@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import {
   Activity, AlertCircle, ArrowDownToLine, ArrowRight, BarChart3, BookOpenCheck,
   Building2, CalendarDays, Check, CheckCircle2, ChevronDown, ClipboardList,
@@ -34,12 +35,12 @@ const badgeClass = (status: string) => status === "pass" ? "bg-emerald-50 text-e
 const statusLabel = (status: string) => status === "pass" ? "บรรลุเป้าหมาย" : status === "fail" ? "ไม่บรรลุเป้าหมาย" : status === "entered" ? "บันทึกแล้ว" : "ยังไม่บันทึก";
 const normalize = (s: string) => s.replace(/\s+/g, "").toLowerCase();
 
-function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
-  return <section className={\`panel \${className}\`}>{children}</section>;
+function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
+  return <section className={`panel ${className}`}>{children}</section>;
 }
 function MetricCard({ title, value, caption, icon: Icon, tone = "teal" }: { title: string; value: string | number; caption: string; icon: any; tone?: string }) {
   const tones: Record<string,string> = { teal:"bg-teal-50 text-teal-700", blue:"bg-blue-50 text-blue-700", rose:"bg-rose-50 text-rose-700", amber:"bg-amber-50 text-amber-700", violet:"bg-violet-50 text-violet-700" };
-  return <Card className="p-5"><div className="flex items-start justify-between"><div><p className="text-sm text-slate-500">{title}</p><div className="mt-2 text-3xl font-bold tracking-tight text-slate-900">{value}</div><p className="mt-1 text-xs text-slate-400">{caption}</p></div><div className={\`rounded-xl p-3 \${tones[tone] || tones.teal}\`}><Icon size={21}/></div></div></Card>;
+  return <Card className="p-5"><div className="flex items-start justify-between"><div><p className="text-sm text-slate-500">{title}</p><div className="mt-2 text-3xl font-bold tracking-tight text-slate-900">{value}</div><p className="mt-1 text-xs text-slate-400">{caption}</p></div><div className={`rounded-xl p-3 ${tones[tone] || tones.teal}`}><Icon size={21}/></div></div></Card>;
 }
 
 export default function App() {
@@ -156,7 +157,7 @@ export default function App() {
     try {
       const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword });
       setInitialized(true); setSetupPassword("");
-      notify("success", \`ตั้งค่าระบบสำเร็จ เริ่มต้นรหัสผ่านให้ \${result.departmentsProvisioned} หน่วยงาน กรุณาเข้าสู่ระบบและเปลี่ยนรหัสผ่าน\`);
+      notify("success", `ตั้งค่าระบบสำเร็จ เริ่มต้นรหัสผ่านให้ ${result.departmentsProvisioned} หน่วยงาน กรุณาเข้าสู่ระบบและเปลี่ยนรหัสผ่าน`);
     } catch (e: any) { notify("error", e.message || "ตั้งค่าระบบไม่สำเร็จ"); }
     finally { setLoading(false); }
   };
@@ -181,7 +182,8 @@ export default function App() {
     setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
   };
 
-  const visibleEntries = profile?.type === "central" ? allEntries : entries;
+  const central = profile?.type === "central";
+  const visibleEntries = central ? allEntries : entries;
   const due = useMemo(() => deptIndicators.filter(i =>
     i.schedule_type === "monthly" ||
     (i.schedule_type === "january_july" && [4,10].includes(selectedMonth))
@@ -276,7 +278,7 @@ export default function App() {
             : c.aggregation_kind === "count" ? "sum_values" : "latest";
           for (const dep of targetDepartments) {
             const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: false, review_note: "จับคู่จากชื่อที่ตรงกัน รอผู้ดูแลตรวจสอบนิยามและตัวหารก่อนอนุมัติ" };
-            candidateMap.set(\`\${dep.id}:\${d.id}:\${c.id}\`, row);
+            candidateMap.set(`${dep.id}:${d.id}:${c.id}`, row);
           }
         }
       }
@@ -285,7 +287,7 @@ export default function App() {
         const { error: mapErr } = await supabase.from("indicator_mappings").upsert(candidates.slice(i,i+300), { onConflict: "source_department_id,source_indicator_id,central_indicator_id", ignoreDuplicates: true });
         if (mapErr) throw mapErr;
       }
-      notify("success", \`นำเข้ารายการ \${inserted?.length || parsed.length} รายการ และผูกกับหน่วยงาน \${links.length} รายการแล้ว (ยังรอตรวจสอบก่อนใช้คำนวณ)\`);
+      notify("success", `นำเข้ารายการ ${inserted?.length || parsed.length} รายการ และผูกกับหน่วยงาน ${links.length} รายการแล้ว (ยังรอตรวจสอบก่อนใช้คำนวณ)`);
       await loadWorkspace(profile);
     } catch (e: any) { notify("error", e.message || "นำเข้า Excel ไม่สำเร็จ"); }
     finally { setImportBusy(false); }
@@ -311,7 +313,7 @@ export default function App() {
     const ExcelJS = (await import("exceljs")).default;
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet("รายงานตัวชี้วัด");
-    sheet.addRow(["รายงานผลตัวชี้วัดคุณภาพการพยาบาล", \`ปีงบประมาณ \${fy?.year_be || currentFiscalYearBE()}\`]);
+    sheet.addRow(["รายงานผลตัวชี้วัดคุณภาพการพยาบาล", `ปีงบประมาณ ${fy?.year_be || currentFiscalYearBE()}`]);
     sheet.addRow(["หน่วยงาน", reportDepartment === "ipd" ? "IPD รวม 12 หอ" : reportDepartment === "all" ? "ทุกหน่วยงาน" : departments.find(d=>d.id===reportDepartment)?.name || profile?.name]);
     sheet.addRow(["รหัส","ตัวชี้วัด","เป้าหมาย",...monthLabels,"สรุป"]);
     const reportIndicators = reportDepartment === "self" || reportDepartment === profile?.id ? deptIndicators : indicators.filter(i => i.scope === "department");
@@ -341,7 +343,7 @@ export default function App() {
     sheet.getRow(3).fill = { type:"pattern",pattern:"solid",fgColor:{argb:"FF0F766E"} };
     const buffer = await workbook.xlsx.writeBuffer();
     const blob = new Blob([buffer],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
-    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=\`NQA_FY\${fy?.year_be||currentFiscalYearBE()}_report.xlsx\`; a.click(); URL.revokeObjectURL(url);
+    const url=URL.createObjectURL(blob); const a=document.createElement("a"); a.href=url; a.download=`NQA_FY${fy?.year_be||currentFiscalYearBE()}_report.xlsx`; a.click(); URL.revokeObjectURL(url);
   };
 
   const navItems: {id:Page;label:string;icon:any;centralOnly?:boolean}[] = [
@@ -380,20 +382,19 @@ export default function App() {
     <button className="btn-secondary mt-3 w-full" onClick={logout}>ออกจากระบบ</button>
   </AuthShell>;
 
-  const central = profile.type === "central";
   const pageTitle = navItems.find(n=>n.id===page)?.label || "ภาพรวมคุณภาพ";
 
   return <div className="min-h-screen bg-[#f5f8fa] text-slate-800">
-    {toast && <div className={\`fixed right-4 top-4 z-[100] flex max-w-md items-center gap-3 rounded-xl border bg-white px-4 py-3 shadow-lg \${toast.type==="error"?"border-rose-200":toast.type==="success"?"border-emerald-200":"border-sky-200"}\`}>
+    {toast && <div className={`fixed right-4 top-4 z-[100] flex max-w-md items-center gap-3 rounded-xl border bg-white px-4 py-3 shadow-lg ${toast.type==="error"?"border-rose-200":toast.type==="success"?"border-emerald-200":"border-sky-200"}`}>
       {toast.type==="error"?<AlertCircle className="text-rose-600" size={19}/>:toast.type==="success"?<CheckCircle2 className="text-emerald-600" size={19}/>:<Activity className="text-sky-600" size={19}/>}
       <span className="text-sm">{toast.text}</span><button onClick={()=>setToast(null)} className="ml-2 text-slate-400"><X size={16}/></button>
     </div>}
     <div className="flex min-h-screen">
       {mobileMenu && <div className="fixed inset-0 z-40 bg-slate-950/40 lg:hidden" onClick={()=>setMobileMenu(false)}/>}
-      <aside className={\`fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 \${mobileMenu?"translate-x-0":"-translate-x-full"}\`}>
+      <aside className={`fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${mobileMenu?"translate-x-0":"-translate-x-full"}`}>
         <div className="flex items-center gap-3 border-b border-slate-100 px-6 py-5"><div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-700 text-white"><Stethoscope size={21}/></div><div><div className="font-bold tracking-tight text-slate-900">NQA <span className="text-teal-700">SWD</span></div><div className="text-[10px] font-semibold uppercase tracking-[.16em] text-slate-400">Nursing Quality Assurance</div></div></div>
-        <div className="px-4 pt-5"><div className="rounded-xl bg-teal-50 p-3"><div className="flex items-center gap-2 text-xs font-semibold text-teal-800"><Building2 size={14}/>{central?"กลุ่มการพยาบาล":"หน่วยงานที่เข้าสู่ระบบ"}</div><div className="mt-1 text-sm font-semibold text-slate-800">{profile.name}</div><div className="mt-1 text-[11px] text-teal-700">{fy?.year_be ? \`ปีงบประมาณ \${fy.year_be}\` : \`ปีงบประมาณ \${currentFiscalYearBE()}\`}</div></div></div>
-        <nav className="flex-1 space-y-1 px-3 py-5">{navItems.filter(n=>!n.centralOnly||central).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>{setPage(item.id);setMobileMenu(false);}} className={\`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition \${page===item.id?"bg-teal-700 text-white shadow-sm":"text-slate-600 hover:bg-slate-100"}\`}><Icon size={18}/>{item.label}{page===item.id&&<ArrowRight className="ml-auto" size={15}/>}</button>;})}</nav>
+        <div className="px-4 pt-5"><div className="rounded-xl bg-teal-50 p-3"><div className="flex items-center gap-2 text-xs font-semibold text-teal-800"><Building2 size={14}/>{central?"กลุ่มการพยาบาล":"หน่วยงานที่เข้าสู่ระบบ"}</div><div className="mt-1 text-sm font-semibold text-slate-800">{profile.name}</div><div className="mt-1 text-[11px] text-teal-700">{fy?.year_be ? `ปีงบประมาณ ${fy.year_be}` : `ปีงบประมาณ ${currentFiscalYearBE()}`}</div></div></div>
+        <nav className="flex-1 space-y-1 px-3 py-5">{navItems.filter(n=>!n.centralOnly||central).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>{setPage(item.id);setMobileMenu(false);}} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition ${page===item.id?"bg-teal-700 text-white shadow-sm":"text-slate-600 hover:bg-slate-100"}`}><Icon size={18}/>{item.label}{page===item.id&&<ArrowRight className="ml-auto" size={15}/>}</button>;})}</nav>
         <div className="border-t border-slate-100 p-4"><button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"><LogOut size={18}/>ออกจากระบบ</button><div className="mt-3 px-3 text-[10px] text-slate-400">NQA · SWDCPH · FY2570</div></div>
       </aside>
 
@@ -411,13 +412,13 @@ export default function App() {
               <MetricCard title="บรรลุเป้าหมาย" value={dueStats.passed} caption="จากรายการที่บันทึกแล้ว" icon={CheckCircle2} tone="teal"/>
               <MetricCard title="ไม่บรรลุเป้าหมาย" value={dueStats.failed} caption="ต้องติดตามและวิเคราะห์" icon={XCircle} tone="rose"/>
               <MetricCard title="ยังไม่บันทึก" value={dueStats.missing} caption="รายการที่ถึงกำหนดรายงาน" icon={AlertCircle} tone="amber"/>
-              <MetricCard title="ความครบถ้วน" value={\`\${dueStats.rate}%\`} caption={\`\${dueStats.recorded} / \${dueStats.total} รายการ\`} icon={Activity} tone="blue"/>
+              <MetricCard title="ความครบถ้วน" value={`${dueStats.rate}%`} caption={`${dueStats.recorded} / ${dueStats.total} รายการ`} icon={Activity} tone="blue"/>
             </div>
             <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]">
-              <Card className="p-5"><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900">ความครบถ้วนการรายงาน</h2><p className="mt-1 text-xs text-slate-400">แสดงเฉพาะตัวชี้วัดที่มีรอบรายงานตรงกับเดือนที่เลือก</p></div><span className="pill bg-teal-50 text-teal-700">{dueStats.rate}%</span></div><div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600 transition-all" style={{width:\`\${dueStats.rate}%\`}}/></div><div className="mt-4 grid grid-cols-3 gap-3 text-center"><div><div className="text-xl font-bold text-emerald-700">{dueStats.recorded}</div><div className="text-xs text-slate-400">บันทึกแล้ว</div></div><div><div className="text-xl font-bold text-rose-600">{dueStats.failed}</div><div className="text-xs text-slate-400">ไม่ผ่านเกณฑ์</div></div><div><div className="text-xl font-bold text-amber-600">{dueStats.missing}</div><div className="text-xs text-slate-400">ยังไม่บันทึก</div></div></div></Card>
+              <Card className="p-5"><div className="flex items-center justify-between"><div><h2 className="font-bold text-slate-900">ความครบถ้วนการรายงาน</h2><p className="mt-1 text-xs text-slate-400">แสดงเฉพาะตัวชี้วัดที่มีรอบรายงานตรงกับเดือนที่เลือก</p></div><span className="pill bg-teal-50 text-teal-700">{dueStats.rate}%</span></div><div className="mt-6 h-3 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600 transition-all" style={{width:`${dueStats.rate}%`}}/></div><div className="mt-4 grid grid-cols-3 gap-3 text-center"><div><div className="text-xl font-bold text-emerald-700">{dueStats.recorded}</div><div className="text-xs text-slate-400">บันทึกแล้ว</div></div><div><div className="text-xl font-bold text-rose-600">{dueStats.failed}</div><div className="text-xs text-slate-400">ไม่ผ่านเกณฑ์</div></div><div><div className="text-xl font-bold text-amber-600">{dueStats.missing}</div><div className="text-xs text-slate-400">ยังไม่บันทึก</div></div></div></Card>
               <Card className="p-5"><div className="flex items-center gap-2"><CalendarDays className="text-teal-700" size={18}/><h2 className="font-bold text-slate-900">สถานะรอบการรายงาน</h2></div><div className="mt-4 space-y-3">{[{label:"รายเดือน",count:deptIndicators.filter(i=>i.schedule_type==="monthly").length},{label:"มกราคม / กรกฎาคม",count:deptIndicators.filter(i=>i.schedule_type==="january_july").length},{label:"รายปี / ตามรอบเฉพาะ",count:deptIndicators.filter(i=>["annual","custom"].includes(i.schedule_type)).length},{label:"รอระบุความถี่จากต้นฉบับ",count:deptIndicators.filter(i=>i.schedule_type==="unspecified").length}].map(x=><div key={x.label} className="flex items-center justify-between text-sm"><span className="text-slate-600">{x.label}</span><span className="font-semibold text-slate-800">{x.count}</span></div>)}</div><p className="mt-4 rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-800">รายการที่ยังไม่กำหนดรอบจะแสดงเป็น “–” และไม่นำไปคิดเป็นข้อมูลศูนย์หรือความครบถ้วนจนกว่าจะกำหนดรอบรายงาน</p></Card>
             </div>
-            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.source_sheet===d.source_sheet).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):0;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={\`pill \${pct===100?"bg-emerald-50 text-emerald-700":pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}\`}>{pct}%</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={\`pill shrink-0 \${badgeClass(s)}\`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
+            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.source_sheet===d.source_sheet).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):0;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={`pill ${pct===100?"bg-emerald-50 text-emerald-700":pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}`}>{pct}%</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={`pill shrink-0 ${badgeClass(s)}`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
           </>}
 
           {page==="entry" && <div className="space-y-5">
@@ -426,7 +427,7 @@ export default function App() {
               {selectedIndicator&&(()=>{const ind=deptIndicators.find(i=>i.id===selectedIndicator)!;const old=entries.find(e=>e.indicator_id===selectedIndicator&&e.month_index===selectedMonth);return <Card className="p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="text-xs font-semibold text-teal-700">{ind.source_code} · มิติที่ {ind.dimension_no||"–"}</div><h2 className="mt-1 text-lg font-bold">{ind.name}</h2><p className="mt-2 text-sm text-slate-500">เป้าหมาย: <span className="font-semibold text-slate-800">{ind.target_text||"รอตรวจสอบ"}</span> · ความถี่: {ind.frequency_label||"ยังไม่ระบุ"}</p></div>{old&&<span className="pill bg-sky-50 text-sky-700">มีข้อมูลเดิม · แก้ไขได้</span>}</div>
                 <div className="mt-6 grid gap-4 md:grid-cols-2">{ind.formula_numerator&&<div><label className="mb-2 block text-sm font-medium">ตัวตั้ง · {ind.formula_numerator}</label><input className="field" type="number" value={entryNumerator} onChange={e=>setEntryNumerator(e.target.value)} placeholder="กรอกตัวตั้ง"/></div>}{ind.formula_denominator&&<div><label className="mb-2 block text-sm font-medium">ตัวหาร · {ind.formula_denominator}</label><input className="field" type="number" value={entryDenominator} onChange={e=>setEntryDenominator(e.target.value)} placeholder="กรอกตัวหาร"/></div>}<div><label className="mb-2 block text-sm font-medium">ค่าผลลัพธ์ {ind.aggregation_kind==="percentage"?"(ร้อยละ)":""}</label><input className="field" type="number" value={entryValue} onChange={e=>setEntryValue(e.target.value)} placeholder="กรอกค่าผลลัพธ์"/></div><div><label className="mb-2 block text-sm font-medium">หมายเหตุ / เหตุผลการแก้ไขย้อนหลัง</label><input className="field" value={entryNote} onChange={e=>setEntryNote(e.target.value)} placeholder="ระบุรายละเอียด (ถ้ามี)"/></div></div>
                 <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><div className="text-xs text-slate-400">ทุกครั้งที่บันทึกหรือแก้ไข ระบบจะเก็บประวัติก่อนและหลังการเปลี่ยนแปลง</div><button className="btn-primary" disabled={loading} onClick={saveEntry}><Save size={16}/>บันทึกผลตัวชี้วัด</button></div></Card>;})()}
-              <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ข้อมูลที่บันทึกในเดือน {monthLabels[selectedMonth-1]}</h2></div><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัด</th><th className="px-3 py-3 text-right">ผลลัพธ์</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{deptIndicators.map(i=>{const e=entries.find(x=>x.indicator_id===i.id&&x.month_index===selectedMonth);const status=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><button className="text-left font-medium text-slate-800 hover:text-teal-700" onClick={()=>setSelectedIndicator(i.id)}>{i.name}</button><div className="text-xs text-slate-400">{i.source_code}</div></td><td className="px-3 py-3 text-right tabular-nums">{fmt(valueOf(e))}</td><td className="px-3 py-3">{i.target_text||"–"}</td><td className="px-5 py-3 text-right"><span className={\`pill \${badgeClass(status)}\`}>{status==="missing"?"–":statusLabel(status)}</span></td></tr>;})}</tbody></table></div></Card>
+              <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ข้อมูลที่บันทึกในเดือน {monthLabels[selectedMonth-1]}</h2></div><div className="overflow-x-auto"><table className="w-full min-w-[700px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัด</th><th className="px-3 py-3 text-right">ผลลัพธ์</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{deptIndicators.map(i=>{const e=entries.find(x=>x.indicator_id===i.id&&x.month_index===selectedMonth);const status=e?evaluateTarget(valueOf(e),i.target_text):"missing";return <tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><button className="text-left font-medium text-slate-800 hover:text-teal-700" onClick={()=>setSelectedIndicator(i.id)}>{i.name}</button><div className="text-xs text-slate-400">{i.source_code}</div></td><td className="px-3 py-3 text-right tabular-nums">{fmt(valueOf(e))}</td><td className="px-3 py-3">{i.target_text||"–"}</td><td className="px-5 py-3 text-right"><span className={`pill ${badgeClass(status)}`}>{status==="missing"?"–":statusLabel(status)}</span></td></tr>;})}</tbody></table></div></Card>
             </>}
           </div>}
 
@@ -452,6 +453,6 @@ export default function App() {
   </div>;
 }
 
-function AuthShell({ children }: { children: React.ReactNode }) {
+function AuthShell({ children }: { children: ReactNode }) {
   return <div className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-teal-50 via-slate-50 to-slate-100 p-4"><div className="w-full max-w-[460px] rounded-3xl border border-slate-200 bg-white p-7 shadow-xl shadow-slate-200/70 sm:p-9">{children}<div className="mt-8 border-t border-slate-100 pt-4 text-center text-[11px] text-slate-400">NQA · Nursing Quality Assurance · SWDCPH</div></div></div>;
 }
