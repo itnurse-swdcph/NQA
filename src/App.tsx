@@ -118,9 +118,17 @@ export default function App() {
 
       if (activeProfile.type === "central") {
         setDeptIndicators(all.filter(i => i.scope === "central"));
-        const { data: entryData, error: entryError } = await supabase.from("indicator_entries").select("*").eq("fiscal_year_id", fyData?.id || "").order("updated_at", { ascending: false });
-        if (entryError) throw entryError;
-        setAllEntries((entryData || []) as Entry[]);
+        const allEntryRows: Entry[] = [];
+        for (let offset = 0; ; offset += 1000) {
+          const { data: entryPage, error: entryError } = await supabase.from("indicator_entries")
+            .select("*").eq("fiscal_year_id", fyData?.id || "")
+            .order("updated_at", { ascending: false }).order("id")
+            .range(offset, offset + 999);
+          if (entryError) throw entryError;
+          allEntryRows.push(...((entryPage || []) as Entry[]));
+          if (!entryPage || entryPage.length < 1000) break;
+        }
+        setAllEntries(allEntryRows);
         const { data: aggregateData, error: aggregateError } = await supabase.from("indicator_aggregates").select("*").eq("fiscal_year_id", fyData?.id || "");
         if (aggregateError) throw aggregateError;
         setAggregates(aggregateData || []);
