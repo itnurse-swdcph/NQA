@@ -29,7 +29,7 @@ Before first use, add an Edge Function secret named `NQA_BOOTSTRAP_SECRET` in Su
 - Central indicator mappings remain pending until reviewed and approved. Only approved mappings participate in automatic aggregation.
 
 ## FY2570
-October 2026 through September 2027. Month index 1 is October and month index 12 is September. Missing entries are displayed as “–”, not zero.
+October 2026 through September 2027. Month index 1 is October and month index 12 is September. Missing entries are displayed as “–”, not zero. Monthly indicators default to all 12 months, January/July indicators to month indexes 4 and 10, and annual indicators to month 12 (September). The central account can set custom reporting months in the indicator catalog by entering fiscal month numbers separated by commas (for example `1,4,10`).
 
 ## Supabase project
 Project ref: `rbnlevjjiynuvoaqckhp`
