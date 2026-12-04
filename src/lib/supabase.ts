@@ -6,7 +6,7 @@ const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string;
 const sessionFetch: typeof fetch = async (input, init = {}) => {
   const headers = new Headers(init.headers);
   const token = sessionStorage.getItem("nqa-session");
-  if (token) headers.set("x-nqa-session", token);
+  if (token) headers.set("x-client-info", `nqa-session=${token}`);
   return fetch(input, { ...init, headers });
 };
 
