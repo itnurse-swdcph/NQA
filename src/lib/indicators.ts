@@ -1,5 +1,3 @@
-import ExcelJS from "exceljs";
-
 export type IndicatorRow = {
   scope: "central" | "department";
   source_sheet: string;
@@ -42,6 +40,7 @@ function classify(name: string, target: string | null, schedule: IndicatorRow["s
 }
 
 export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]> {
+  const ExcelJS = (await import("exceljs")).default;
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await file.arrayBuffer());
   const result: IndicatorRow[] = [];
