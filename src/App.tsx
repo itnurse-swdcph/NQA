@@ -400,7 +400,7 @@ export default function App() {
     <label className="mb-2 block text-sm font-medium text-slate-700">รหัส Bootstrap จากผู้ดูแลระบบ</label><input className="field mb-4" type="password" value={bootstrapSecret} onChange={e=>setBootstrapSecret(e.target.value)} placeholder="NQA_BOOTSTRAP_SECRET"/>
     <label className="mb-2 block text-sm font-medium text-slate-700">รหัสผ่านเริ่มต้น (ใช้ร่วมกันทุกหน่วยงาน)</label>
     <input className="field" type="password" value={setupPassword} onChange={e=>setSetupPassword(e.target.value)} placeholder="อย่างน้อย 4 ตัวอักษร" />
-    <p className="mt-2 text-xs leading-5 text-slate-500">ระบบจะจัดเก็บเฉพาะรหัสผ่านที่ผ่านการเข้ารหัส และบังคับให้แต่ละหน่วยงานเปลี่ยนรหัสผ่านหลังเข้าสู่ระบบครั้งแรก</p>
+    <p className="mt-2 text-xs leading-5 text-slate-500">ระบบจะจัดเก็บเฉพาะรหัสผ่านที่ผ่านการเข้ารหัส และสามารถเปลี่ยนรหัสผ่านแยกเป็นรายหน่วยงานได้ภายหลัง</p>
     <button className="btn-primary mt-5 w-full" disabled={loading} onClick={doBootstrap}>{loading?<Loader2 className="animate-spin" size={17}/>:<ShieldCheck size={17}/>} ตั้งค่าระบบ</button>
   </AuthShell>;
 
