@@ -26,9 +26,9 @@ const currentFiscalYearBE = () => {
   return d.getFullYear() + (d.getMonth() >= 9 ? 544 : 543);
 };
 const fmt = (v: number | null | undefined) => v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toLocaleString("th-TH", { maximumFractionDigits: 2 });
-const valueOf = (e?: Entry) => {
+const valueOf = (e?: Entry, kind?: string) => {
   if (!e || e.entry_status !== "entered") return null;
-  if (e.numerator !== null && e.denominator !== null && e.denominator > 0) return e.numerator / e.denominator * 100;
+  if (e.numerator !== null && e.denominator !== null && e.denominator > 0) return e.numerator / e.denominator * (kind === "percentage" ? 100 : 1);
   return e.value_numeric;
 };
 const badgeClass = (status: string) => status === "pass" ? "bg-emerald-50 text-emerald-700" : status === "fail" ? "bg-rose-50 text-rose-700" : status === "entered" ? "bg-sky-50 text-sky-700" : "bg-slate-100 text-slate-500";
@@ -190,7 +190,7 @@ export default function App() {
   ), [deptIndicators, selectedMonth]);
   const centralDueRows = useMemo(() => central
     ? departments.filter(d => d.department_type === "unit").flatMap(d =>
-        indicators.filter(i => i.scope === "department" && i.source_sheet === d.source_sheet &&
+        indicators.filter(i => i.scope === "department" && i.review_status === "approved" && i.source_sheet === d.source_sheet &&
           (i.schedule_type === "monthly" || (i.schedule_type === "january_july" && [4,10].includes(selectedMonth))))
           .map(indicator => ({ departmentId: d.id, indicator }))
       )
@@ -201,12 +201,12 @@ export default function App() {
   const dueStats = useMemo(() => {
     if (central) {
       const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
-      const passed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)), x.indicator.target_text) === "pass");
+      const passed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`), x.indicator.aggregation_kind), x.indicator.target_text) === "pass");
       const failed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)), x.indicator.target_text) === "fail");
       return { total: centralDueRows.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, centralDueRows.length-recorded.length), rate: centralDueRows.length ? Math.round(recorded.length/centralDueRows.length*100) : 0 };
     }
     const recorded = due.filter(i => entryMap.has(i.id) && entryMap.get(i.id)?.entry_status === "entered");
-    const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "pass");
+    const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id), i.aggregation_kind), i.target_text) === "pass");
     const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "fail");
     return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : 0 };
   }, [central, centralDueRows, centralEntryMap, due, entryMap]);
@@ -328,14 +328,14 @@ export default function App() {
           const n=es.reduce((s,e)=>s+(e.numerator||0),0), d=es.reduce((s,e)=>s+(e.denominator||0),0);
           return d ? Number((n/d*(ind.aggregation_kind==="percentage"?100:1)).toFixed(2)) : "–";
         }
-        return fmt(valueOf(es.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||""))[es.length-1]));
+        return fmt(valueOf(es.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||""))[es.length-1], ind.aggregation_kind));
       });
       let total: any = "–";
       if (ind.aggregation_kind === "count") total = rows.reduce((s,e)=>s+(e.value_numeric||0),0);
       else if (["percentage","rate"].includes(ind.aggregation_kind)) {
         const n=rows.reduce((s,e)=>s+(e.numerator||0),0), d=rows.reduce((s,e)=>s+(e.denominator||0),0);
         total = d ? Number((n/d*(ind.aggregation_kind==="percentage"?100:1)).toFixed(2)) : "–";
-      } else if (rows.length) total = valueOf(rows.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||""))[rows.length-1]);
+      } else if (rows.length) total = valueOf(rows.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||""))[rows.length-1], ind.aggregation_kind);
       sheet.addRow([ind.source_code,ind.name,ind.target_text||"",...vals,total]);
     }
     sheet.columns = [{width:12},{width:65},{width:18},...monthLabels.map(()=>({width:12})),{width:14}];
@@ -433,7 +433,7 @@ export default function App() {
 
           {page==="reports" && <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h2 className="font-bold">รายงานผลตัวชี้วัด ปีงบประมาณ {fy?.year_be||currentFiscalYearBE()}</h2><p className="mt-1 text-xs text-slate-400">แสดงข้อมูล ตุลาคม–กันยายน · ไม่บันทึกแสดงเป็น “–” ไม่ตีความเป็นศูนย์</p></div><div className="flex flex-wrap gap-2"><select className="field !w-auto" value={reportDepartment} onChange={e=>setReportDepartment(e.target.value)}>{central?<><option value="all">ทุกหน่วยงาน</option><option value="ipd">IPD รวม 12 หอ</option>{departments.filter(d=>d.department_type==="unit").map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</>:<option value="self">{profile.name}</option>}</select><button className="btn-primary" onClick={exportReport}><ArrowDownToLine size={16}/>Excel</button></div></div>
-            <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1]));});let total:any="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1]));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div>
+            <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1], ind.aggregation_kind));});let total:any="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1], ind.aggregation_kind));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div>
           </Card>}
 
           {page==="catalog" && <div className="space-y-5">
