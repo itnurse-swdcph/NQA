@@ -1,0 +1,139 @@
+import ExcelJS from "exceljs";
+
+export type IndicatorRow = {
+  scope: "central" | "department";
+  source_sheet: string;
+  source_code: string;
+  name: string;
+  target_text: string | null;
+  frequency_label: string | null;
+  schedule_type: "monthly" | "january_july" | "annual" | "custom" | "unspecified";
+  dimension_no: number | null;
+  formula_numerator: string | null;
+  formula_denominator: string | null;
+  aggregation_kind: "count" | "percentage" | "rate" | "latest" | "manual" | "unknown";
+  source_row: number;
+  source_notes: string | null;
+  review_status: "pending_review";
+  is_active: boolean;
+  sort_order: number;
+};
+
+const text = (value: unknown) => value === null || value === undefined ? "" : String(value).replace(/\s+/g, " ").trim();
+const normalize = (value: unknown) => text(value).replace(/\s+/g, "").toLowerCase();
+const monthNames = ["ต.ค.","พ.ย.","ธ.ค.","ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย."];
+
+function scheduleFrom(label: string, hasMonthColumns: boolean): IndicatorRow["schedule_type"] {
+  const v = normalize(label);
+  if (!v) return hasMonthColumns ? "monthly" : "unspecified";
+  if (v.includes("รายเดือน")) return "monthly";
+  if (v.includes("ม.ค.") && v.includes("ก.ค.")) return "january_july";
+  if (v.includes("1ปี") || v.includes("ปีละ")) return "annual";
+  return "custom";
+}
+
+function classify(name: string, target: string | null, schedule: IndicatorRow["schedule_type"]): IndicatorRow["aggregation_kind"] {
+  if (name.includes("ร้อยละ") || name.includes("เปอร์เซ็นต์") || (target || "").includes("%")) return "percentage";
+  if (["อัตรา","อุบัติการณ์","ความชุก","ต่อผู้ป่วย","ต่อ 1,000"].some(x => name.includes(x))) return "rate";
+  if (name.startsWith("จำนวน")) return "count";
+  if (schedule === "annual" || schedule === "custom") return "latest";
+  return "unknown";
+}
+
+export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]> {
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await file.arrayBuffer());
+  const result: IndicatorRow[] = [];
+
+  workbook.eachSheet((sheet) => {
+    const sheetName = sheet.name;
+    const isCentral = sheetName === "กลุ่มการ";
+    const headerText = [1,2,3,4,5].flatMap(r => {
+      const row = sheet.getRow(r);
+      return Array.from({length: Math.max(sheet.columnCount, 1)}, (_, i) => text(row.getCell(i + 1).value));
+    }).join(" ");
+    const hasMonthColumns = monthNames.some(m => headerText.includes(m));
+    let dimension: number | null = null;
+    const candidates: { row: number; code: string; name: string; target: string | null; frequency: string | null; dimension: number | null }[] = [];
+
+    for (let r = 1; r <= sheet.rowCount; r++) {
+      const row = sheet.getRow(r);
+      const values = Array.from({length: Math.max(sheet.columnCount, 8)}, (_, i) => row.getCell(i + 1).value);
+      const joined = values.slice(0, 8).map(text).join(" ");
+      const dim = joined.match(/มิติที่\s*([1-6])/);
+      if (dim) dimension = Number(dim[1]);
+
+      if (isCentral) {
+        if (text(values[0]).startsWith("ตัวชี้วัดที่") && text(values[3])) {
+          candidates.push({ row: r, code: text(values[1]), name: text(values[3]), target: text(values[4]) || null, frequency: text(values[5]) || null, dimension });
+        }
+      } else if (typeof values[0] === "number" && text(values[1])) {
+        const frequency = ["IC","ICU"," NICU"].includes(sheetName) ? (text(values[3]) || null) : null;
+        candidates.push({ row: r, code: text(values[0]), name: text(values[1]), target: text(values[2]) || null, frequency, dimension });
+      }
+    }
+
+    candidates.forEach((item, index) => {
+      const nextRow = candidates[index + 1]?.row ?? Math.min(sheet.rowCount, item.row + 8);
+      let numerator: string | null = null;
+      let denominator: string | null = null;
+      const notes: string[] = [];
+
+      for (let r = item.row; r < Math.min(nextRow, item.row + 8); r++) {
+        const row = sheet.getRow(r);
+        const vals = Array.from({length: Math.max(sheet.columnCount, 8)}, (_, i) => row.getCell(i + 1).value);
+        const first = text(vals[0]);
+        const joined = vals.slice(0, 8).map(text).filter(Boolean).join(" ");
+        if (r === item.row - 1 || /มิติที่\s*[1-6]/.test(joined)) continue;
+        if (first.includes("ตัวตั้ง") || first.toUpperCase().startsWith("A=")) numerator = text(vals[2] || vals[1] || first);
+        else if (first.includes("ตัวหาร") || first.toUpperCase().startsWith("B=")) denominator = text(vals[2] || vals[1] || first);
+        else if (joined.startsWith("A=") && !numerator) numerator = joined.slice(2).trim();
+        else if (joined.startsWith("B=") && !denominator) denominator = joined.slice(2).trim();
+        if (isCentral && r === item.row - 1 && vals[6]) notes.push(text(vals[6]));
+      }
+
+      const schedule = scheduleFrom(item.frequency || "", hasMonthColumns);
+      result.push({
+        scope: isCentral ? "central" : "department",
+        source_sheet: sheetName,
+        source_code: item.code,
+        name: item.name,
+        target_text: item.target,
+        frequency_label: item.frequency,
+        schedule_type: schedule,
+        dimension_no: item.dimension,
+        formula_numerator: numerator,
+        formula_denominator: denominator,
+        aggregation_kind: classify(item.name, item.target, schedule),
+        source_row: item.row,
+        source_notes: notes.filter(Boolean).join(" | ") || null,
+        review_status: "pending_review",
+        is_active: true,
+        sort_order: item.row,
+      });
+    });
+  });
+
+  return result;
+}
+
+export function evaluateTarget(value: number | null, target: string | null): "pass" | "fail" | "review" {
+  if (value === null || !target) return "review";
+  const t = target.replace(/,/g, "").replace(/ร้อยละ|%/g, "").trim();
+  const range = t.match(/(-?\d+(?:\.\d+)?)\s*(?:-|–|ถึง)\s*(-?\d+(?:\.\d+)?)/);
+  if (range) return value >= Number(range[1]) && value <= Number(range[2]) ? "pass" : "fail";
+  const ge = t.match(/(?:≥|>=|มากกว่าหรือเท่ากับ)\s*(-?\d+(?:\.\d+)?)/);
+  if (ge) return value >= Number(ge[1]) ? "pass" : "fail";
+  const le = t.match(/(?:≤|<=|น้อยกว่าหรือเท่ากับ)\s*(-?\d+(?:\.\d+)?)/);
+  if (le) return value <= Number(le[1]) ? "pass" : "fail";
+  const gt = t.match(/(?:>|มากกว่า)\s*(-?\d+(?:\.\d+)?)/);
+  if (gt) return value > Number(gt[1]) ? "pass" : "fail";
+  const lt = t.match(/(?:<|น้อยกว่า)\s*(-?\d+(?:\.\d+)?)/);
+  if (lt) return value < Number(lt[1]) ? "pass" : "fail";
+  const eq = t.match(/(?:=|เท่ากับ)\s*(-?\d+(?:\.\d+)?)/);
+  if (eq) return value === Number(eq[1]) ? "pass" : "fail";
+  if (/^-?\d+(?:\.\d+)?$/.test(t)) return value >= Number(t) ? "pass" : "fail";
+  return "review";
+}
+
+export const monthLabels = ["ต.ค.","พ.ย.","ธ.ค.","ม.ค.","ก.พ.","มี.ค.","เม.ย.","พ.ค.","มิ.ย.","ก.ค.","ส.ค.","ก.ย."];
