@@ -60,6 +60,7 @@ export default function App() {
   const [deptIndicators, setDeptIndicators] = useState<Indicator[]>([]);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [allEntries, setAllEntries] = useState<Entry[]>([]);
+  const [aggregates, setAggregates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthIndex());
   const [selectedIndicator, setSelectedIndicator] = useState("");
@@ -68,7 +69,9 @@ export default function App() {
   const [entryDenominator, setEntryDenominator] = useState("");
   const [entryNote, setEntryNote] = useState("");
   const [search, setSearch] = useState("");
-  const [reportDepartment, setReportDepartment] = useState("self");
+  const [reportDepartment, setReportDepartment] = useState(() => {
+    try { return JSON.parse(sessionStorage.getItem("nqa-profile") || "null")?.type === "central" ? "all" : "self"; } catch { return "self"; }
+  });
   const [catalogFilter, setCatalogFilter] = useState("all");
   const [mappings, setMappings] = useState<any[]>([]);
   const [importBusy, setImportBusy] = useState(false);
@@ -116,6 +119,9 @@ export default function App() {
         const { data: entryData, error: entryError } = await supabase.from("indicator_entries").select("*").eq("fiscal_year_id", fyData?.id || "").order("updated_at", { ascending: false });
         if (entryError) throw entryError;
         setAllEntries((entryData || []) as Entry[]);
+        const { data: aggregateData, error: aggregateError } = await supabase.from("indicator_aggregates").select("*").eq("fiscal_year_id", fyData?.id || "");
+        if (aggregateError) throw aggregateError;
+        setAggregates(aggregateData || []);
         const { data: mapData, error: mapError } = await supabase.from("indicator_mappings").select("*,source_indicator:indicators!indicator_mappings_source_indicator_id_fkey(name,source_sheet,aggregation_kind),central_indicator:indicators!indicator_mappings_central_indicator_id_fkey(name)");
         if (!mapError) setMappings(mapData || []);
       } else {
@@ -126,6 +132,7 @@ export default function App() {
         const { data: entryData, error: entryError } = await supabase.from("indicator_entries").select("*").eq("department_id", activeProfile.id).eq("fiscal_year_id", fyData?.id || "").order("updated_at", { ascending: false });
         if (entryError) throw entryError;
         setEntries((entryData || []) as Entry[]);
+        setAggregates([]);
       }
     } catch (e: any) {
       notify("error", e.message || "ไม่สามารถโหลดข้อมูลระบบได้");
@@ -180,7 +187,7 @@ export default function App() {
   const logout = async () => {
     try { if (token) await authAction({ action: "logout", token }); } catch { /* local session is still cleared */ }
     sessionStorage.removeItem("nqa-session"); sessionStorage.removeItem("nqa-profile");
-    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]);
+    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]); setAggregates([]);
     setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
   };
 
@@ -198,8 +205,9 @@ export default function App() {
       )
     : [], [central, departments, indicators, selectedMonth]);
   const currentEntries = useMemo(() => visibleEntries.filter(e => e.month_index === selectedMonth), [visibleEntries, selectedMonth]);
-  const entryMap = useMemo(() => new Map(currentEntries.map(e => [e.indicator_id, e])), [currentEntries]);
-  const centralEntryMap = useMemo(() => new Map(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e])), [allEntries, selectedMonth]);
+  const entryMap = useMemo(() => new Map<string, Entry>(currentEntries.map(e => [e.indicator_id, e] as const)), [currentEntries]);
+  const centralEntryMap = useMemo(() => new Map<string, Entry>(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e] as const)), [allEntries, selectedMonth]);
+  const aggregateMap = useMemo(() => new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const)), [aggregates]);
   const dueStats = useMemo(() => {
     if (central) {
       const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
@@ -448,8 +456,8 @@ export default function App() {
           </div>}
 
           {page==="reports" && <Card className="overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h2 className="font-bold">รายงานผลตัวชี้วัด ปีงบประมาณ {fy?.year_be||currentFiscalYearBE()}</h2><p className="mt-1 text-xs text-slate-400">แสดงข้อมูล ตุลาคม–กันยายน · ไม่บันทึกแสดงเป็น “–” ไม่ตีความเป็นศูนย์</p></div><div className="flex flex-wrap gap-2"><select className="field !w-auto" value={reportDepartment} onChange={e=>setReportDepartment(e.target.value)}>{central?<><option value="all">ทุกหน่วยงาน</option><option value="ipd">IPD รวม 12 หอ</option>{departments.filter(d=>d.department_type==="unit").map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</>:<option value="self">{profile.name}</option>}</select><button className="btn-primary" onClick={exportReport}><ArrowDownToLine size={16}/>Excel</button></div></div>
-            <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1], ind.aggregation_kind));});let total:any="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1], ind.aggregation_kind));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h2 className="font-bold">รายงานผลตัวชี้วัด ปีงบประมาณ {fy?.year_be||currentFiscalYearBE()}</h2><p className="mt-1 text-xs text-slate-400">แสดงข้อมูล ตุลาคม–กันยายน · ไม่บันทึกแสดงเป็น “–” ไม่ตีความเป็นศูนย์</p></div><div className="flex flex-wrap gap-2"><select className="field !w-auto" value={reportDepartment} onChange={e=>setReportDepartment(e.target.value)}>{central?<><option value="all">ทุกหน่วยงาน</option><option value="ipd">IPD รวม 12 หอ</option><option value="central">กลุ่มการพยาบาล (รวมอัตโนมัติ)</option>{departments.filter(d=>d.department_type==="unit").map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</>:<option value="self">{profile.name}</option>}</select><button className="btn-primary" onClick={exportReport}><ArrowDownToLine size={16}/>Excel</button></div></div>
+            <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="central"?deptIndicators:(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")) ).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1], ind.aggregation_kind));});let total:any="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:1)):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1], ind.aggregation_kind));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div>
           </Card>}
 
           {page==="catalog" && <div className="space-y-5">
