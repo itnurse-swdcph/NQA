@@ -49,7 +49,7 @@ export default function App() {
     try { return JSON.parse(sessionStorage.getItem("nqa-profile") || "null"); } catch { return null; }
   });
   const [token, setToken] = useState<string | null>(() => sessionStorage.getItem("nqa-session"));
-  const [forcePasswordChange, setForcePasswordChange] = useState(false);
+  const [forcePasswordChange, setForcePasswordChange] = useState(() => sessionStorage.getItem("nqa-force-password-change") === "true");
   const [bootLoading, setBootLoading] = useState(true);
   const [page, setPage] = useState<Page>("dashboard");
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -143,7 +143,7 @@ export default function App() {
       const result = await authAction<any>({ action: "login", departmentId: loginDepartment, password: loginPassword });
       sessionStorage.setItem("nqa-session", result.token);
       sessionStorage.setItem("nqa-profile", JSON.stringify(result.department));
-      setToken(result.token); setProfile(result.department); setForcePasswordChange(result.forcePasswordChange);
+      setToken(result.token); setProfile(result.department); setForcePasswordChange(result.forcePasswordChange); sessionStorage.setItem("nqa-force-password-change", String(result.forcePasswordChange)); setReportDepartment(result.department.type === "central" ? "all" : "self");
       setLoginPassword("");
       notify("success", "เข้าสู่ระบบสำเร็จ");
     } catch (e: any) { notify("error", e.message || "เข้าสู่ระบบไม่สำเร็จ"); }
@@ -168,7 +168,7 @@ export default function App() {
     setLoading(true);
     try {
       await authAction({ action: "change-password", token, newPassword });
-      setForcePasswordChange(false); setNewPassword(""); setConfirmPassword("");
+      setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setNewPassword(""); setConfirmPassword("");
       notify("success", "เปลี่ยนรหัสผ่านเรียบร้อย");
     } catch (e: any) { notify("error", e.message || "เปลี่ยนรหัสผ่านไม่สำเร็จ"); }
     finally { setLoading(false); }
@@ -177,7 +177,7 @@ export default function App() {
   const logout = async () => {
     try { if (token) await authAction({ action: "logout", token }); } catch { /* local session is still cleared */ }
     sessionStorage.removeItem("nqa-session"); sessionStorage.removeItem("nqa-profile");
-    setToken(null); setProfile(null); setForcePasswordChange(false); setEntries([]); setAllEntries([]);
+    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]);
     setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
   };
 
@@ -186,19 +186,34 @@ export default function App() {
     i.schedule_type === "monthly" ||
     (i.schedule_type === "january_july" && [4,10].includes(selectedMonth))
   ), [deptIndicators, selectedMonth]);
+  const centralDueRows = useMemo(() => central
+    ? departments.filter(d => d.department_type === "unit").flatMap(d =>
+        indicators.filter(i => i.scope === "department" && i.source_sheet === d.source_sheet &&
+          (i.schedule_type === "monthly" || (i.schedule_type === "january_july" && [4,10].includes(selectedMonth))))
+          .map(indicator => ({ departmentId: d.id, indicator }))
+      )
+    : [], [central, departments, indicators, selectedMonth]);
   const currentEntries = useMemo(() => visibleEntries.filter(e => e.month_index === selectedMonth), [visibleEntries, selectedMonth]);
   const entryMap = useMemo(() => new Map(currentEntries.map(e => [e.indicator_id, e])), [currentEntries]);
+  const centralEntryMap = useMemo(() => new Map(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e])), [allEntries, selectedMonth]);
   const dueStats = useMemo(() => {
+    if (central) {
+      const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
+      const passed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)), x.indicator.target_text) === "pass");
+      const failed = recorded.filter(x => evaluateTarget(valueOf(centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)), x.indicator.target_text) === "fail");
+      return { total: centralDueRows.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, centralDueRows.length-recorded.length), rate: centralDueRows.length ? Math.round(recorded.length/centralDueRows.length*100) : 0 };
+    }
     const recorded = due.filter(i => entryMap.has(i.id) && entryMap.get(i.id)?.entry_status === "entered");
     const passed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "pass");
     const failed = recorded.filter(i => evaluateTarget(valueOf(entryMap.get(i.id)), i.target_text) === "fail");
     return { total: due.length, recorded: recorded.length, passed: passed.length, failed: failed.length, missing: Math.max(0, due.length - recorded.length), rate: due.length ? Math.round(recorded.length / due.length * 100) : 0 };
-  }, [due, entryMap]);
+  }, [central, centralDueRows, centralEntryMap, due, entryMap]);
 
-  const filteredDeptIndicators = useMemo(() => deptIndicators.filter(i =>
+  const catalogIndicators = central ? indicators : deptIndicators;
+  const filteredDeptIndicators = useMemo(() => catalogIndicators.filter(i =>
     (catalogFilter === "all" || i.dimension_no === Number(catalogFilter)) &&
     (!search || i.name.toLowerCase().includes(search.toLowerCase()) || i.source_code.includes(search))
-  ), [deptIndicators, catalogFilter, search]);
+  ), [catalogIndicators, catalogFilter, search]);
 
   const saveEntry = async () => {
     if (!profile || !fy || !selectedIndicator) return notify("error", "กรุณาเลือกตัวชี้วัด");
@@ -311,7 +326,7 @@ export default function App() {
           const n=es.reduce((s,e)=>s+(e.numerator||0),0), d=es.reduce((s,e)=>s+(e.denominator||0),0);
           return d ? Number((n/d*(ind.aggregation_kind==="percentage"?100:1)).toFixed(2)) : "–";
         }
-        return fmt(valueOf(es.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||"")).at(-1)));
+        return fmt(valueOf(es.sort((a,b)=>(a.updated_at||"").localeCompare(b.updated_at||""))[es.length-1]));
       });
       let total: any = "–";
       if (ind.aggregation_kind === "count") total = rows.reduce((s,e)=>s+(e.value_numeric||0),0);
