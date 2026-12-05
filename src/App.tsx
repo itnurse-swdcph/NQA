@@ -64,6 +64,7 @@ export default function App() {
   const [aggregates, setAggregates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState(currentMonthIndex());
+  const [dimFilter, setDimFilter] = useState<number | null>(null);
   const [selectedIndicator, setSelectedIndicator] = useState("");
   const [entryValue, setEntryValue] = useState("");
   const [entryNumerator, setEntryNumerator] = useState("");
@@ -581,8 +582,8 @@ export default function App() {
             {central ? <Card className="p-8 text-center"><ShieldCheck className="mx-auto text-teal-700" size={32}/><h2 className="mt-3 font-bold">บัญชีกลุ่มการพยาบาลเป็นผู้ดูแลภาพรวม</h2><p className="mt-2 text-sm text-slate-500">การบันทึกผลดำเนินการโดยแต่ละหน่วยงาน กลุ่มการพยาบาลสามารถติดตาม ตรวจสอบ และดาวน์โหลดรายงานได้</p></Card> : <>
               <Card className="p-4 md:p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                  <div><h2 className="font-bold text-slate-900">แดชบอร์ดการบันทึกรายเดือน</h2><p className="mt-1 text-xs text-slate-400">{profile.name} · ปีงบประมาณ {fy?.year_be || currentFiscalYearBE()}</p></div>
-                  <div className="flex items-center gap-2"><label className="text-xs text-slate-500">เดือนรายงาน</label><select className="field !w-auto !py-2" value={selectedMonth} onChange={e=>{setSelectedMonth(Number(e.target.value));setEntryDrafts({});}}>{monthLabels.map((m,i)=><option key={m} value={i+1}>{m}</option>)}</select><button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
+                  <div><h2 className="font-bold text-slate-900">แดชบอร์ดการบันทึกรายเดือน <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 align-middle text-[10px] font-semibold text-emerald-700"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"/>Live</span></h2><p className="mt-1 text-xs text-slate-400">{profile.name} · ปีงบประมาณ {fy?.year_be || currentFiscalYearBE()}</p></div>
+                  <div className="flex flex-wrap items-center gap-1.5">{monthLabels.map((m,i)=><button key={m} onClick={()=>{setSelectedMonth(i+1);setEntryDrafts({});}} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${selectedMonth===i+1?"border-teal-700 bg-teal-700 text-white":"border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>{m}</button>)}<button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3"><div><div className="text-xs text-slate-500">บันทึกแล้ว</div><div className="mt-1 text-2xl font-bold tabular-nums">{dueStats.recorded}<span className="text-sm font-medium text-slate-400">/{dueStats.total}</span></div><div className="text-[11px] text-slate-400">ตัวชี้วัดถึงกำหนด</div></div><div className="rounded-full bg-teal-50 p-3 text-teal-700"><ClipboardList size={19}/></div></div>
@@ -590,19 +591,26 @@ export default function App() {
                   <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3"><div><div className="text-xs text-slate-500">ไม่ผ่านเกณฑ์</div><div className="mt-1 text-2xl font-bold tabular-nums">{dueStats.failed}</div><div className="text-[11px] text-slate-400">ต้องติดตาม</div></div><div className="rounded-full bg-rose-50 p-3 text-rose-700"><XCircle size={19}/></div></div>
                   <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3"><div><div className="text-xs text-slate-500">รอกำหนดรอบ</div><div className="mt-1 text-2xl font-bold tabular-nums">{deptIndicators.filter(i=>!Array.isArray(i.schedule_months)||i.schedule_months.length===0).length}</div><div className="text-[11px] text-slate-400">ยังไม่ระบุเดือนรายงาน</div></div><div className="rounded-full bg-sky-50 p-3 text-sky-700"><CalendarDays size={19}/></div></div>
                 </div>
-                <div className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-                  {dashboardDimensions.map(item=><div key={item.dimension} className="rounded-xl border border-slate-200 p-3">
-                    <div className="flex items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-teal-50 text-xs font-bold text-teal-700">{item.dimension}</span><span className="truncate text-xs font-semibold text-slate-600">{item.label}</span></div><span className="text-sm font-bold tabular-nums">{item.recorded}<span className="font-normal text-slate-400">/{item.total}</span></span></div>
-                    {item.failed>0&&<div className="mt-2 inline-flex rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700"><X size={11}/> ไม่ผ่าน {item.failed}</div>}
-                  </div>)}
+                <div className="mt-5 flex items-center justify-between"><div className="text-xs font-semibold uppercase tracking-wider text-slate-400">Process Flow · มิติตัวชี้วัด</div>{dimFilter!==null&&<button className="text-xs font-semibold text-teal-700" onClick={()=>setDimFilter(null)}>ล้างตัวกรอง · แสดงทุกมิติ</button>}</div>
+                <div className="mt-2 grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+                  {dashboardDimensions.map((item,idx)=>{const en=["LEADERSHIP","EFFICIENCY","CUSTOMER","WORKFORCE","PROCESS","CLINICAL"][item.dimension-1]||"";const active=dimFilter===item.dimension;const missing=Math.max(item.total-item.recorded,0);
+                    return <button key={item.dimension} onClick={()=>setDimFilter(active?null:item.dimension)} className={`relative rounded-xl border bg-white p-3 text-left transition hover:border-teal-300 ${active?"border-teal-600 ring-2 ring-teal-600":"border-slate-200"}`}>
+                      <div className="flex items-center gap-2"><span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-teal-50 text-xs font-bold text-teal-700">{item.dimension}</span><span className="text-[10px] font-semibold uppercase tracking-[.12em] text-slate-400">{en}</span></div>
+                      <div className="mt-2 line-clamp-2 min-h-[2rem] text-xs font-semibold text-slate-700">{item.label}</div>
+                      <div className="mt-1 text-2xl font-bold tabular-nums text-slate-900">{item.recorded}<span className="text-sm font-medium text-slate-400">/{item.total}</span></div>
+                      <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-teal-600" style={{width:`${item.total?Math.round(item.recorded/item.total*100):0}%`}}/></div>
+                      {item.failed>0&&<div className="mt-2 flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700"><X size={11}/>ไม่ผ่าน {item.failed} รายการ</div>}
+                      {item.failed===0&&missing>0&&<div className="mt-2 flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700"><AlertCircle size={11}/>ค้างบันทึก {missing}</div>}
+                      {idx<dashboardDimensions.length-1&&<ArrowRight size={14} className="absolute -right-2.5 top-1/2 z-10 hidden -translate-y-1/2 rounded-full bg-white text-slate-300 xl:block"/>}
+                    </button>;})}
                 </div>
               </Card>
 
               <Card className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{entryRows.length} รายการ</span></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span></div>
                 <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm">
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
-                  <tbody>{entryRows.map(ind=>{
+                  <tbody>{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).map(ind=>{
                     const old=entries.find(e=>e.indicator_id===ind.id&&e.month_index===selectedMonth);
                     const draft=entryDrafts[ind.id]||{numerator:old?.numerator==null?(ind.aggregation_kind==="count"&&old?.value_numeric!=null?String(old.value_numeric):""):String(old.numerator),denominator:old?.denominator==null?"":String(old.denominator),value:old?.value_numeric==null?"":String(old.value_numeric),note:old?.note||""};
                     const a=draft.numerator.trim()===""?null:Number(draft.numerator), b=draft.denominator.trim()===""?null:Number(draft.denominator);
