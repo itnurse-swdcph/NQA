@@ -526,14 +526,14 @@ export default function App() {
       <aside className={`fixed inset-y-0 left-0 z-50 flex w-[270px] flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${mobileMenu?"translate-x-0":"-translate-x-full"}`}>
         <div className="flex items-center gap-3 border-b border-slate-100 px-6 py-5"><div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-700 text-white"><Stethoscope size={21}/></div><div><div className="font-bold tracking-tight text-slate-900">NQA <span className="text-teal-700">SWD</span></div><div className="text-[10px] font-semibold uppercase tracking-[.16em] text-slate-400">Nursing Quality Assurance</div></div></div>
         <div className="px-4 pt-5"><div className="rounded-xl bg-teal-50 p-3"><div className="flex items-center gap-2 text-xs font-semibold text-teal-800"><Building2 size={14}/>{central?"กลุ่มการพยาบาล":"หน่วยงานที่เข้าสู่ระบบ"}</div><div className="mt-1 text-sm font-semibold text-slate-800">{profile.name}</div><div className="mt-1 text-[11px] text-teal-700">{fy?.year_be ? `ปีงบประมาณ ${fy.year_be}` : `ปีงบประมาณ ${currentFiscalYearBE()}`}</div></div></div>
-        <nav className="flex-1 space-y-1 px-3 py-5">{navItems.filter(n=>!n.centralOnly||central).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>{setPage(item.id);setMobileMenu(false);}} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-sm font-medium transition ${page===item.id?"bg-teal-700 text-white shadow-sm":"text-slate-600 hover:bg-slate-100"}`}><Icon size={18}/>{item.label}{page===item.id&&<ArrowRight className="ml-auto" size={15}/>}</button>;})}</nav>
+        <nav className="flex-1 space-y-1 px-3 py-5">{navItems.filter(n=>!n.centralOnly||central).map(item=>{const Icon=item.icon;return <button key={item.id} onClick={()=>{setPage(item.id);setMobileMenu(false);}} className={`flex w-full items-center gap-3 rounded-full px-4 py-2.5 text-left text-sm font-medium transition ${page===item.id?"bg-teal-50 text-teal-700 ring-1 ring-teal-100":"text-slate-600 hover:bg-slate-100"}`}><Icon size={18}/>{item.label}{page===item.id&&<ArrowRight className="ml-auto" size={15}/>}</button>;})}</nav>
         <div className="border-t border-slate-100 p-4"><button onClick={logout} className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700"><LogOut size={18}/>ออกจากระบบ</button><div className="mt-3 px-3 text-[10px] text-slate-400">NQA · SWDCPH · FY2570</div></div>
       </aside>
 
       <main className="min-w-0 flex-1">
         <header className="sticky top-0 z-30 flex h-[72px] items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur md:px-8">
           <div className="flex items-center gap-3"><button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div><h1 className="text-lg font-bold text-slate-900">{pageTitle}</h1><p className="hidden text-xs text-slate-400 sm:block">ระบบติดตามและประเมินผลคุณภาพการพยาบาล</p></div></div>
-          <div className="flex items-center gap-3"><div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 sm:flex"><span className="h-2 w-2 rounded-full bg-emerald-500"/><span>ระบบพร้อมใช้งาน</span></div><div className="hidden h-8 w-px bg-slate-200 sm:block"/><div className="text-right"><div className="text-xs font-semibold text-slate-800">{profile.name}</div><div className="text-[10px] text-slate-400">{central?"ผู้ดูแลกลุ่มการพยาบาล":"ผู้บันทึกข้อมูลหน่วยงาน"}</div></div><div className="grid h-9 w-9 place-items-center rounded-full bg-teal-100 text-sm font-bold text-teal-800">{profile.name.slice(0,1)}</div></div>
+          <div className="flex items-center gap-3"><div className="hidden items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-700 sm:flex"><span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500"/><span>Live</span></div><LiveClock/><div className="hidden h-8 w-px bg-slate-200 sm:block"/><div className="text-right"><div className="text-xs font-semibold text-slate-800">{profile.name}</div><div className="text-[10px] text-slate-400">{central?"ผู้ดูแลกลุ่มการพยาบาล":"ผู้บันทึกข้อมูลหน่วยงาน"}</div></div><div className="grid h-9 w-9 place-items-center rounded-full bg-teal-100 text-sm font-bold text-teal-800">{profile.name.slice(0,1)}</div></div>
         </header>
 
         <div className="mx-auto max-w-[1500px] space-y-6 p-4 md:p-8">
@@ -648,6 +648,12 @@ export default function App() {
       </main>
     </div>
   </div>;
+}
+
+function LiveClock() {
+  const [t, setT] = useState(() => new Date());
+  useEffect(() => { const id = setInterval(() => setT(new Date()), 1000); return () => clearInterval(id); }, []);
+  return <span className="hidden text-xs tabular-nums text-slate-500 md:inline">{t.toLocaleTimeString("th-TH")}</span>;
 }
 
 function AuthShell({ children }: { children: ReactNode }) {
