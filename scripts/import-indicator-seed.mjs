@@ -30,7 +30,9 @@ for (const indicator of storedIndicators ?? []) {
   if (indicator.scope !== "department") continue;
   const targets = indicator.source_sheet === "IPD"
     ? (departments ?? []).filter(d => d.is_ipd)
-    : (departments ?? []).filter(d => d.department_type === "unit" && d.source_sheet === indicator.source_sheet);
+    : indicator.source_sheet === "IPD_OBGYN"
+      ? (departments ?? []).filter(d => d.code === "IPD_OBGYN")
+      : (departments ?? []).filter(d => d.department_type === "unit" && d.source_sheet === indicator.source_sheet);
   for (const department of targets) {
     links.push({ department_id: department.id, indicator_id: indicator.id, is_enabled: true });
   }
@@ -51,7 +53,9 @@ for (const centralIndicator of central) {
     if (normalize(centralIndicator.name) !== normalize(sourceIndicator.name)) continue;
     const targets = sourceIndicator.source_sheet === "IPD"
       ? (departments ?? []).filter(d => d.is_ipd)
-      : (departments ?? []).filter(d => d.department_type === "unit" && d.source_sheet === sourceIndicator.source_sheet);
+      : sourceIndicator.source_sheet === "IPD_OBGYN"
+        ? (departments ?? []).filter(d => d.code === "IPD_OBGYN")
+        : (departments ?? []).filter(d => d.department_type === "unit" && d.source_sheet === sourceIndicator.source_sheet);
     const formulasMatch =
       normalize(centralIndicator.formula_numerator) === normalize(sourceIndicator.formula_numerator) &&
       normalize(centralIndicator.formula_denominator) === normalize(sourceIndicator.formula_denominator);
