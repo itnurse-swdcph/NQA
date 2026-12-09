@@ -213,6 +213,7 @@ export default function App() {
     (dimFilter === null || i.dimension_no === dimFilter) &&
     (!entrySearch.trim() || `${i.source_code} ${i.name}`.toLocaleLowerCase().includes(entrySearch.trim().toLocaleLowerCase()))
   ), [entryRows, dimFilter, entrySearch]);
+  const dirtyEntryIndicators = useMemo(() => visibleEntryRows.filter(i => Boolean(entryDrafts[i.id])), [visibleEntryRows, entryDrafts]);
   const centralDueRows = useMemo(() => central
     ? departments.filter(d => d.department_type === "unit").flatMap(d =>
         indicators.filter(i => i.scope === "department" && i.is_active && i.source_sheet === d.source_sheet &&
@@ -297,8 +298,8 @@ export default function App() {
     (!search || i.name.toLowerCase().includes(search.toLowerCase()) || i.source_code.includes(search))
   ), [catalogIndicators, catalogFilter, search]);
 
-  const saveInlineEntry = async (indicator: Indicator) => {
-    if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
+  const buildEntryPayload = (indicator: Indicator): { payload: Record<string, any> | null; error?: string } => {
+    if (!profile || !fy) return { payload: null, error: "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ" };
     const old = entries.find(e => e.indicator_id === indicator.id && e.month_index === selectedMonth);
     const draft = entryDrafts[indicator.id] || {
       numerator: old?.numerator == null ? (indicator.aggregation_kind === "count" && old?.value_numeric != null ? String(old.value_numeric) : "") : String(old.numerator),
@@ -309,27 +310,54 @@ export default function App() {
     const numerator = draft.numerator.trim() === "" ? null : Number(draft.numerator);
     const denominator = draft.denominator.trim() === "" ? null : Number(draft.denominator);
     const manualValue = draft.value.trim() === "" ? null : Number(draft.value);
-    if (draft.numerator.trim() && !Number.isFinite(numerator)) return notify("error", "ตัวตั้งต้องเป็นตัวเลข");
-    if (draft.denominator.trim() && !Number.isFinite(denominator)) return notify("error", "ตัวหารต้องเป็นตัวเลข");
-    if (draft.value.trim() && !Number.isFinite(manualValue)) return notify("error", "ผลลัพธ์ต้องเป็นตัวเลข");
-    if (denominator === 0) return notify("error", "ตัวหารต้องไม่เป็นศูนย์");
+    if (draft.numerator.trim() && !Number.isFinite(numerator)) return { payload: null, error: "ตัวตั้งต้องเป็นตัวเลข" };
+    if (draft.denominator.trim() && !Number.isFinite(denominator)) return { payload: null, error: "ตัวหารต้องเป็นตัวเลข" };
+    if (draft.value.trim() && !Number.isFinite(manualValue)) return { payload: null, error: "ผลลัพธ์ต้องเป็นตัวเลข" };
+    if (denominator === 0) return { payload: null, error: "ตัวหารต้องไม่เป็นศูนย์" };
     let calculated: number | null = null;
     if (indicator.aggregation_kind === "count") calculated = numerator ?? manualValue;
     else if (numerator !== null && denominator !== null && denominator > 0) {
       calculated = numerator / denominator * (indicator.aggregation_kind === "percentage" ? 100 : (indicator.rate_multiplier || 1));
     } else calculated = manualValue;
-    if (calculated === null || !Number.isFinite(calculated)) return notify("error", "กรุณากรอกตัวตั้งและตัวหารให้ครบ หรือกรอกผลลัพธ์");
-    const payload = {
+    if (calculated === null || !Number.isFinite(calculated)) return { payload: null, error: "กรุณากรอกตัวตั้งและตัวหารให้ครบ หรือกรอกผลลัพธ์" };
+    return { payload: {
       department_id: profile.id, indicator_id: indicator.id, fiscal_year_id: fy.id, month_index: selectedMonth,
       value_numeric: calculated, numerator, denominator, entry_status: "entered",
       note: draft.note.trim() || null, updated_at: new Date().toISOString()
-    };
+    } };
+  };
+
+  const saveInlineEntry = async (indicator: Indicator) => {
+    const result = buildEntryPayload(indicator);
+    if (!result.payload) return notify("error", result.error || "ข้อมูลไม่ครบ");
     setLoading(true);
     try {
-      const { error } = await supabase.from("indicator_entries").upsert(payload, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
+      const { error } = await supabase.from("indicator_entries").upsert(result.payload, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
       if (error) throw error;
-      notify("success", `บันทึก “${indicator.source_code}” เรียบร้อย · ${evaluateTarget(calculated, indicator.target_text)==="pass"?"ผ่านเกณฑ์":evaluateTarget(calculated, indicator.target_text)==="fail"?"ไม่ผ่านเกณฑ์":"รอตรวจสอบเกณฑ์"}`);
+      notify("success", `บันทึก “${indicator.source_code}” เรียบร้อย`);
       setEntryDrafts(prev => { const next = { ...prev }; delete next[indicator.id]; return next; });
+      if (profile) await loadWorkspace(profile);
+    } catch (e: any) { notify("error", e.message || "บันทึกข้อมูลไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const saveVisibleEntries = async () => {
+    if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
+    if (!dirtyEntryIndicators.length) return notify("info", "ไม่มีรายการที่แก้ไข");
+    const prepared = dirtyEntryIndicators.map(indicator => ({ indicator, result: buildEntryPayload(indicator) }));
+    const invalid = prepared.filter(item => !item.result.payload);
+    if (invalid.length) {
+      const first = invalid[0];
+      return notify("error", `${first.indicator.source_code}: ${first.result.error || "ข้อมูลไม่ครบ"} · ตรวจสอบ ${invalid.length} รายการ`);
+    }
+    const payloads = prepared.map(item => item.result.payload!);
+    setLoading(true);
+    try {
+      const { error } = await supabase.from("indicator_entries").upsert(payloads, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
+      if (error) throw error;
+      const savedIds = new Set(dirtyEntryIndicators.map(indicator => indicator.id));
+      setEntryDrafts(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !savedIds.has(id))));
+      notify("success", `บันทึก ${payloads.length} รายการเรียบร้อย`);
       await loadWorkspace(profile);
     } catch (e: any) { notify("error", e.message || "บันทึกข้อมูลไม่สำเร็จ"); }
     finally { setLoading(false); }
@@ -593,7 +621,7 @@ export default function App() {
               </Card>
 
               <Card className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><div className="flex items-center gap-2"><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||dirtyEntryIndicators.length===0} onClick={saveVisibleEntries}><Save size={14}/>บันทึกที่แก้ไข ({dirtyEntryIndicators.length})</button></div></div>
                 <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3 md:px-5"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={entrySearch} onChange={e=>setEntrySearch(e.target.value)} placeholder="ค้นหาตัวชี้วัดด้วยชื่อหรือรหัส"/></div>{entrySearch&&<button className="text-sm font-medium text-teal-700" onClick={()=>setEntrySearch("")}>ล้างคำค้น</button>}</div>
                 <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm">
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
