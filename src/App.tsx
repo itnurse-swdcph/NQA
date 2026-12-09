@@ -268,7 +268,8 @@ export default function App() {
       (m.aggregation_method !== "sum_components" || Boolean(source?.formula_denominator && centralIndicator?.formula_denominator));
     const expectedMethod = ["percentage", "rate"].includes(centralIndicator?.aggregation_kind) ? "sum_components" :
       centralIndicator?.aggregation_kind === "count" ? "sum_values" : null;
-    const manualByWorkbook = /กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง/.test(centralIndicator?.source_notes || "");
+    const centralRecord = indicators.find(item => item.id === m.central_indicator_id);
+    const manualByWorkbook = /กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง/.test(centralRecord?.source_notes || centralIndicator?.source_notes || "");
     return Boolean(!manualByWorkbook && m.approved && expectedMethod && m.aggregation_method === expectedMethod && formulasPresent && formulasMatch &&
       normalize(source?.name || "") === normalize(centralIndicator?.name || "") &&
       Number(source?.rate_multiplier || 1) === Number(centralIndicator?.rate_multiplier || 1));
@@ -277,7 +278,7 @@ export default function App() {
     const grouped = new Map<string, any[]>();
     for (const mapping of mappings) grouped.set(mapping.central_indicator_id, [...(grouped.get(mapping.central_indicator_id) || []), mapping]);
     return new Set([...grouped.entries()].filter(([, rows]) => rows.length > 0 && rows.every(isSafeAutoMapping)).map(([id]) => id));
-  }, [mappings]);
+  }, [mappings, indicators]);
   const aggregateMap = useMemo(() => {
     const result = new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const));
     for (const centralIndicatorId of autoIds) {
