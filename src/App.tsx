@@ -118,8 +118,17 @@ export default function App() {
     ]);
     if (deptResult.error) throw deptResult.error;
     setInitialized(statusResult.initialized);
-    setDepartments(deptResult.data || []);
-    if (!loginDepartment && deptResult.data?.length) setLoginDepartment(deptResult.data[0].id);
+    const activeDepartments = deptResult.data || [];
+    setDepartments(activeDepartments);
+    setProfile(current => {
+      if (!current) return current;
+      const activeDepartment = activeDepartments.find(department => department.id === current.id);
+      if (!activeDepartment || activeDepartment.name === current.name) return current;
+      const refreshedProfile = { ...current, name: activeDepartment.name };
+      sessionStorage.setItem("nqa-profile", JSON.stringify(refreshedProfile));
+      return refreshedProfile;
+    });
+    if (!loginDepartment && activeDepartments.length) setLoginDepartment(activeDepartments[0].id);
   }, [loginDepartment]);
 
   useEffect(() => {
