@@ -274,17 +274,60 @@ export default function App() {
       normalize(source?.name || "") === normalize(centralIndicator?.name || "") &&
       Number(source?.rate_multiplier || 1) === Number(centralIndicator?.rate_multiplier || 1));
   };
+  const productivityCentralIds = useMemo(() => new Set(indicators
+    .filter(item => item.scope === "central" && item.source_sheet === "กลุ่มการ" && item.name.includes("หน่วยบริการพยาบาลที่มีผลิตภาพตามเกณฑ์"))
+    .map(item => item.id)), [indicators]);
   const autoIds = useMemo(() => {
     const grouped = new Map<string, any[]>();
     for (const mapping of mappings) grouped.set(mapping.central_indicator_id, [...(grouped.get(mapping.central_indicator_id) || []), mapping]);
-    return new Set([...grouped.entries()].filter(([, rows]) => rows.length > 0 && rows.every(isSafeAutoMapping)).map(([id]) => id));
-  }, [mappings, indicators]);
+    const ids = new Set([...grouped.entries()].filter(([, rows]) => rows.length > 0 && rows.every(isSafeAutoMapping)).map(([id]) => id));
+    for (const id of productivityCentralIds) ids.add(id);
+    return ids;
+  }, [mappings, indicators, productivityCentralIds]);
   const aggregateMap = useMemo(() => {
     const result = new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const));
     for (const centralIndicatorId of autoIds) {
       const indicator = indicators.find(item => item.id === centralIndicatorId);
+      if (!indicator) continue;
+      if (productivityCentralIds.has(centralIndicatorId)) {
+        const productivitySources = departments
+          .filter(department => department.department_type === "unit")
+          .flatMap(department => {
+            const linkedIds = new Set(managementAssignments.filter(link => link.department_id === department.id).map(link => link.indicator_id));
+            const source = managementIndicators.find(item => linkedIds.has(item.id) && (normalize(item.name).includes("nursingproductivity") || item.name.includes("ผลิตภาพ")));
+            return source ? [{ department_id: department.id, indicator_id: source.id }] : [];
+          });
+        for (let month = 1; month <= 12; month += 1) {
+          const sourceRows = productivitySources.map(source => allEntries.find(entry =>
+            entry.department_id === source.department_id &&
+            entry.indicator_id === source.indicator_id &&
+            entry.month_index === month &&
+            entry.entry_status === "entered"
+          ));
+          const sourceValues = sourceRows.map(row => {
+            if (!row) return null;
+            if (row.numerator !== null && row.denominator !== null && row.denominator > 0) return row.numerator / row.denominator * 100;
+            return row.value_numeric;
+          });
+          const complete = productivitySources.length > 0 && sourceValues.every(value => value !== null && Number.isFinite(Number(value)));
+          const denominator = complete ? productivitySources.length : null;
+          const numerator = complete ? sourceValues.filter(value => evaluateTarget(Number(value), "90-110") === "pass").length : null;
+          const value = denominator && numerator !== null ? numerator / denominator * 100 : null;
+          result.set(`${centralIndicatorId}:${month}`, {
+            central_indicator_id: centralIndicatorId,
+            month_index: month,
+            value_numeric: value,
+            numerator,
+            denominator,
+            calculation_status: value === null ? "incomplete" : "auto",
+            source_count: sourceRows.filter(Boolean).length,
+            source_total: productivitySources.length,
+          });
+        }
+        continue;
+      }
       const indicatorMappings = mappings.filter(mapping => mapping.central_indicator_id === centralIndicatorId && isSafeAutoMapping(mapping));
-      if (!indicator || !indicatorMappings.length) continue;
+      if (!indicatorMappings.length) continue;
       for (let month = 1; month <= 12; month += 1) {
         const sourceRows = indicatorMappings.map(mapping => allEntries.find(entry =>
           entry.department_id === mapping.source_department_id &&
@@ -315,7 +358,7 @@ export default function App() {
       }
     }
     return result;
-  }, [aggregates, allEntries, autoIds, indicators, mappings]);
+  }, [aggregates, allEntries, autoIds, departments, indicators, managementAssignments, managementIndicators, mappings, productivityCentralIds]);
   const dueStats = useMemo(() => {
     if (central) {
       const recorded = centralDueRows.filter(x => centralEntryMap.get(`${x.departmentId}:${x.indicator.id}`)?.entry_status === "entered");
