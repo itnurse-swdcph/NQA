@@ -40,7 +40,7 @@ Deno.serve(async (req: Request) => {
       if (!configuredSecret) return json({ error: "ผู้ดูแลระบบต้องตั้งค่า NQA_BOOTSTRAP_SECRET ใน Supabase ก่อน" }, 503);
       if (suppliedSecret !== configuredSecret) return json({ error: "Bootstrap key ไม่ถูกต้อง" }, 401);
       const initialPassword = String(body?.initialPassword ?? "");
-      if (initialPassword.length < 4) return json({ error: "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 4 ตัวอักษร" }, 400);
+      if (initialPassword.length < 8) return json({ error: "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 8 ตัวอักษร" }, 400);
       const { data, error } = await admin.rpc("nqa_initialize_credentials", { p_initial_password: initialPassword });
       if (error) return json({ error: error.message }, 400);
       return json({ initialized: true, departmentsProvisioned: data });
