@@ -468,7 +468,7 @@ export default function App() {
   const saveIndicatorSettings = async () => {
     if (!indicatorForm || !indicatorForm.name.trim() || !indicatorForm.source_code.trim()) return notify("error", "กรุณากรอกรหัสและชื่อตัวชี้วัด");
     if (indicatorForm.scope === "department" && !indicatorForm.department_ids.length) return notify("error", "กรุณาเลือกอย่างน้อยหนึ่งหน่วยงานที่ต้องตอบ");
-    const months = [...new Set(indicatorForm.schedule_months)].sort((a: number,b: number) => a-b);
+    const months: number[] = Array.from(new Set<number>((indicatorForm.schedule_months as number[]).map(Number))).sort((a,b) => a-b);
     const schedule_type = months.length === 12 ? "monthly" : months.length === 1 ? "annual" : months.length === 2 && months[0] === 4 && months[1] === 10 ? "january_july" : months.length ? "custom" : "unspecified";
     const data = {
       id: indicatorForm.id, scope: indicatorForm.scope, source_sheet: indicatorForm.scope === "central" ? "CENTRAL" : (indicatorForm.source_sheet === "CENTRAL" ? "CUSTOM" : indicatorForm.source_sheet || "CUSTOM"),
