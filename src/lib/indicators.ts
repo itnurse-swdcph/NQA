@@ -68,7 +68,8 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
   workbook.eachSheet((sheet) => {
     const sheetName = sheet.name.trim();
     if (sheetName === "สรุปตัวชี้วัดรวม") return;
-    const isCentral = sheetName === "กลุ่มการ";
+    const sheetTitle = text(sheet.getCell("A1").value);
+    const isCentral = sheetName === "กลุ่มการ" || /ภาพรวม.*องค์กรพยาบาล|กลุ่มการพยาบาล/.test(sheetTitle);
     const headerText = [1,2,3,4,5].flatMap(r => {
       const row = sheet.getRow(r);
       return Array.from({length: Math.max(sheet.columnCount, 1)}, (_, i) => text(row.getCell(i + 1).value));
@@ -102,6 +103,11 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
       let numerator: string | null = null;
       let denominator: string | null = null;
       const notes: string[] = [];
+      const rawFrequency = item.frequency || "";
+      const methodStart = rawFrequency.search(/(?:ดึง|กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง)/);
+      const frequencyLabel = methodStart >= 0 ? rawFrequency.slice(0, methodStart).trim() : rawFrequency.trim();
+      const frequencyMethod = methodStart >= 0 ? rawFrequency.slice(methodStart).trim() : "";
+      if (isCentral && frequencyMethod) notes.push(`วิธีบันทึก: ${frequencyMethod}`);
 
       for (let r = item.row; r < Math.min(nextRow, item.row + 8); r++) {
         const row = sheet.getRow(r);
@@ -109,37 +115,37 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
         const cells = vals.map(text);
         const joined = cells.filter(Boolean).join(" ");
         if (r === item.row - 1 || /มิติที่\s*[1-6]/.test(joined)) continue;
-        if (isCentral && r === item.row && vals[6]) { notes.push(text(vals[6])); continue; }
+        if (isCentral && vals[6]) notes.push(text(vals[6]));
         const numeratorIndex = cells.findIndex(v => v.includes("ตัวตั้ง") || /^A\s*=/.test(v));
         const denominatorIndex = cells.findIndex(v => v.includes("ตัวหาร") || /^B\s*=/.test(v));
         if (numeratorIndex >= 0) {
           const marker = cells[numeratorIndex];
           numerator = cells.slice(numeratorIndex + 1).find(Boolean) || marker.replace(/^A\s*=\s*/i, "") || null;
+          if (isCentral && text(vals[5])) notes.push(`วิธีดึงตัวตั้ง: ${text(vals[5])}`);
         } else if (denominatorIndex >= 0) {
           const marker = cells[denominatorIndex];
           denominator = cells.slice(denominatorIndex + 1).find(Boolean) || marker.replace(/^B\s*=\s*/i, "") || null;
-        } else if (isCentral && r === item.row && vals[6]) {
-          notes.push(text(vals[6]));
+          if (isCentral && text(vals[5])) notes.push(`วิธีดึงตัวหาร: ${text(vals[5])}`);
         }
       }
 
-      const schedule = scheduleFrom(item.frequency || "", hasMonthColumns);
+      const schedule = scheduleFrom(frequencyLabel, hasMonthColumns);
       result.push({
         scope: isCentral ? "central" : "department",
-        source_sheet: sheetName,
+        source_sheet: isCentral ? "กลุ่มการ" : sheetName,
         source_code: item.code,
         name: item.name,
         target_text: item.target,
-        frequency_label: item.frequency,
+        frequency_label: frequencyLabel || null,
         schedule_type: schedule,
-        schedule_months: scheduleMonthsFor(schedule, item.frequency || ""),
+        schedule_months: scheduleMonthsFor(schedule, frequencyLabel),
         dimension_no: item.dimension,
         formula_numerator: numerator,
         formula_denominator: denominator,
         aggregation_kind: classify(item.name, item.target, schedule),
         rate_multiplier: /ต่อ\s*100\s*,\s*000|ต่อ\s*100000/i.test(item.name) ? 100000 : /ต่อ\s*1\s*,\s*000|ต่อ\s*1000/i.test(item.name) ? 1000 : /ต่อ\s*100/i.test(item.name) ? 100 : 1,
         source_row: item.row,
-        source_notes: notes.filter(Boolean).join(" | ") || null,
+        source_notes: [...new Set(notes.map(note => note.replace(/\s+/g, " ").trim()).filter(Boolean))].join("\n") || null,
         review_status: "pending_review",
         is_active: true,
         sort_order: item.row,
