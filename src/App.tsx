@@ -72,6 +72,7 @@ export default function App() {
   const [entryNote, setEntryNote] = useState("");
   const [entryDrafts, setEntryDrafts] = useState<Record<string, { numerator: string; denominator: string; value: string; note: string }>>({});
   const [search, setSearch] = useState("");
+  const [entrySearch, setEntrySearch] = useState("");
   const [reportDepartment, setReportDepartment] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem("nqa-profile") || "null")?.type === "central" ? "all" : "self"; } catch { return "self"; }
   });
@@ -208,6 +209,10 @@ export default function App() {
   const due = useMemo(() => deptIndicators.filter(i => isDueInMonth(i, selectedMonth)), [deptIndicators, selectedMonth]);
   // Keep indicators with an unspecified schedule visible and editable; only explicitly scheduled indicators for other months are hidden.
   const entryRows = useMemo(() => deptIndicators.filter(i => isDueInMonth(i, selectedMonth) || !Array.isArray(i.schedule_months) || i.schedule_months.length === 0), [deptIndicators, selectedMonth]);
+  const visibleEntryRows = useMemo(() => entryRows.filter(i =>
+    (dimFilter === null || i.dimension_no === dimFilter) &&
+    (!entrySearch.trim() || `${i.source_code} ${i.name}`.toLocaleLowerCase().includes(entrySearch.trim().toLocaleLowerCase()))
+  ), [entryRows, dimFilter, entrySearch]);
   const centralDueRows = useMemo(() => central
     ? departments.filter(d => d.department_type === "unit").flatMap(d =>
         indicators.filter(i => i.scope === "department" && i.review_status === "approved" && i.source_sheet === d.source_sheet &&
@@ -608,10 +613,11 @@ export default function App() {
               </Card>
 
               <Card className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span></div>
+                <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3 md:px-5"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={entrySearch} onChange={e=>setEntrySearch(e.target.value)} placeholder="ค้นหาตัวชี้วัดด้วยชื่อหรือรหัส"/></div>{entrySearch&&<button className="text-sm font-medium text-teal-700" onClick={()=>setEntrySearch("")}>ล้างคำค้น</button>}</div>
                 <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm">
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
-                  <tbody>{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).map(ind=>{
+                  <tbody>{visibleEntryRows.map(ind=>{
                     const old=entries.find(e=>e.indicator_id===ind.id&&e.month_index===selectedMonth);
                     const draft=entryDrafts[ind.id]||{numerator:old?.numerator==null?(ind.aggregation_kind==="count"&&old?.value_numeric!=null?String(old.value_numeric):""):String(old.numerator),denominator:old?.denominator==null?"":String(old.denominator),value:old?.value_numeric==null?"":String(old.value_numeric),note:old?.note||""};
                     const a=draft.numerator.trim()===""?null:Number(draft.numerator), b=draft.denominator.trim()===""?null:Number(draft.denominator);
@@ -630,7 +636,7 @@ export default function App() {
                       <td className="px-3 py-3 text-center"><span className={`pill ${status==="pass"?"bg-emerald-50 text-emerald-700":status==="fail"?"bg-rose-50 text-rose-700":"bg-slate-100 text-slate-500"}`}>{status==="pass"?"ผ่านเกณฑ์":status==="fail"?"ไม่ผ่าน":(auto&&aggVal===null?"รอข้อมูลจากหน่วยงาน":"รอข้อมูล/เกณฑ์")}</span>{saved&&<div className="mt-1 text-[10px] text-slate-400">บันทึกเดิมแล้ว</div>}</td>
                       <td className="px-4 py-3 text-right">{auto?<span className="pill bg-sky-50 text-sky-700">ดึงอัตโนมัติ</span>:<><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||result===null||!Number.isFinite(result)} onClick={()=>saveInlineEntry(ind)}><Save size={14}/>{saved?"บันทึกแก้ไข":"บันทึก"}</button><input className="field mt-2 min-w-[120px] !py-1.5 text-xs" value={draft.note} onChange={e=>update("note",e.target.value)} placeholder="หมายเหตุ"/></>}</td>
                     </tr>;
-                  })}{!due.length&&<tr><td colSpan={7} className="p-10 text-center text-sm text-slate-400">ไม่มีตัวชี้วัดที่เปิดใช้งานสำหรับหน่วยงานนี้</td></tr>}</tbody>
+                  })}{!visibleEntryRows.length&&<tr><td colSpan={7} className="p-10 text-center text-sm text-slate-400">{entrySearch?"ไม่พบตัวชี้วัดที่ตรงกับคำค้น":"ไม่มีตัวชี้วัดที่เปิดใช้งานสำหรับหน่วยงานนี้"}</td></tr>}</tbody>
                 </table></div>
               </Card>
 
