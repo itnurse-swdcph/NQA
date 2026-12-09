@@ -341,7 +341,7 @@ export default function App() {
     try {
       const parsed = await parseIndicatorWorkbook(file);
       if (!parsed.length) throw new Error("ไม่พบรายการตัวชี้วัดในไฟล์");
-      const importRows = parsed.map(({ review_status, is_active, ...row }) => row);
+      const importRows = parsed.map(row => ({ ...row, review_status: "approved" as const, is_active: true }));
       const { data: inserted, error } = await supabase.from("indicators").upsert(importRows, { onConflict: "scope,source_sheet,source_row" }).select("id,scope,source_sheet,source_code,name,aggregation_kind,formula_numerator,formula_denominator,rate_multiplier");
       if (error) throw error;
       const { data: deptData, error: deptError } = await supabase.from("departments").select("id,source_sheet,is_ipd,department_type");
@@ -366,10 +366,16 @@ export default function App() {
         for (const d of deptMetrics) {
           if (normalize(d.name) !== key) continue;
           const targetDepartments = indDepartments(d.source_sheet, deptData || []);
-          const method = (c.aggregation_kind === "percentage" || c.aggregation_kind === "rate") && c.formula_numerator && c.formula_denominator && d.formula_numerator && d.formula_denominator && c.rate_multiplier === d.rate_multiplier ? "sum_components"
-            : c.aggregation_kind === "count" ? "sum_values" : "latest";
+          const formulasMatch = normalize(c.formula_numerator || "") === normalize(d.formula_numerator || "") &&
+            normalize(c.formula_denominator || "") === normalize(d.formula_denominator || "");
+          const canSumComponents = (c.aggregation_kind === "percentage" || c.aggregation_kind === "rate") &&
+            c.formula_numerator && c.formula_denominator && d.formula_numerator && d.formula_denominator &&
+            c.rate_multiplier === d.rate_multiplier && formulasMatch;
+          const canSumValues = c.aggregation_kind === "count" && d.aggregation_kind === "count" && formulasMatch;
+          if (!canSumComponents && !canSumValues) continue;
+          const method = canSumComponents ? "sum_components" : "sum_values";
           for (const dep of targetDepartments) {
-            const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: false, review_note: "จับคู่จากชื่อที่ตรงกัน รอผู้ดูแลตรวจสอบนิยามและตัวหารก่อนอนุมัติ" };
+            const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: true, review_status: "approved", review_note: "รวมอัตโนมัติเฉพาะชื่อและสูตรที่ตรงกัน" };
             candidateMap.set(`${dep.id}:${d.id}:${c.id}`, row);
           }
         }
@@ -379,7 +385,7 @@ export default function App() {
         const { error: mapErr } = await supabase.from("indicator_mappings").upsert(candidates.slice(i,i+300), { onConflict: "source_department_id,source_indicator_id,central_indicator_id", ignoreDuplicates: true });
         if (mapErr) throw mapErr;
       }
-      notify("success", `นำเข้ารายการ ${inserted?.length || parsed.length} รายการ และผูกกับหน่วยงาน ${links.length} รายการแล้ว (ยังรอตรวจสอบก่อนใช้คำนวณ)`);
+      notify("success", `นำเข้า ${inserted?.length || parsed.length} ตัวชี้วัดและพร้อมบันทึกแล้ว · เชื่อมผลอัตโนมัติเฉพาะรายการที่ชื่อและสูตรตรงกัน`);
       await loadWorkspace(profile);
     } catch (e: any) { notify("error", e.message || "นำเข้า Excel ไม่สำเร็จ"); }
     finally { setImportBusy(false); }
@@ -388,32 +394,6 @@ export default function App() {
   function indDepartments(sheet: string, all: any[]) {
     return sheet === "IPD" ? all.filter(d => d.is_ipd) : all.filter(d => d.department_type === "unit" && d.source_sheet === sheet);
   }
-
-  const reviewMapping = async (mapping: any, approved: boolean) => {
-    try {
-      const { error } = await supabase.from("indicator_mappings").update({
-        approved, review_status: approved ? "approved" : "rejected", validated_by_department_id: profile?.id, validated_at: new Date().toISOString(),
-        review_note: approved ? "ผู้ดูแลอนุมัติหลังตรวจสอบนิยามแล้ว" : "ไม่อนุมัติการรวมผล"
-      }).eq("id", mapping.id);
-      if (error) throw error;
-      setMappings(prev => prev.map(m => m.id === mapping.id ? { ...m, approved, review_status: approved ? "approved" : "rejected" } : m));
-      notify("success", approved ? "อนุมัติการจับคู่แล้ว" : "ยกเลิกการจับคู่แล้ว");
-      if (profile) await loadWorkspace(profile);
-    } catch (e: any) { notify("error", e.message || "ปรับสถานะไม่สำเร็จ"); }
-  };
-
-  const reviewIndicator = async (indicator: Indicator, approved: boolean) => {
-    try {
-      const { error } = await supabase.from("indicators").update({
-        review_status: approved ? "approved" : "needs_revision",
-        updated_at: new Date().toISOString()
-      }).eq("id", indicator.id);
-      if (error) throw error;
-      setIndicators(prev => prev.map(i => i.id === indicator.id ? { ...i, review_status: approved ? "approved" : "needs_revision" } : i));
-      notify("success", approved ? "อนุมัติตัวชี้วัดแล้ว หน่วยงานจะเห็นรายการนี้" : "ส่งตัวชี้วัดกลับเพื่อแก้ไขแล้ว");
-      if (profile) await loadWorkspace(profile);
-    } catch (e: any) { notify("error", e.message || "ปรับสถานะตัวชี้วัดไม่สำเร็จ"); }
-  };
 
   const saveScheduleMonths = async (indicator: Indicator) => {
     const raw = scheduleMonthDrafts[indicator.id] ?? (indicator.schedule_months || []).join(",");
@@ -650,9 +630,9 @@ export default function App() {
           </Card>}
 
           {page==="catalog" && <div className="space-y-5">
-            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">ทะเบียนตัวชี้วัดจากไฟล์ต้นฉบับ</h2><p className="mt-1 text-xs text-slate-400">รายการนำเข้าจะอยู่ในสถานะรอตรวจสอบจนกว่าผู้ดูแลจะยืนยันความถูกต้อง</p></div><label className="btn-primary cursor-pointer"><CloudUpload size={16}/>{importBusy?"กำลังนำเข้า...":"นำเข้า Excel"}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={importBusy} onChange={e=>{const f=e.target.files?.[0];if(f)importWorkbook(f);e.currentTarget.value="";}}/></label></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-500">ตัวชี้วัดทั้งหมด</div><div className="mt-1 text-2xl font-bold">{indicators.length}</div></div><div className="rounded-xl bg-amber-50 p-3"><div className="text-xs text-amber-700">รอตรวจสอบ</div><div className="mt-1 text-2xl font-bold text-amber-800">{indicators.filter(i=>i.review_status==="pending_review").length}</div></div><div className="rounded-xl bg-emerald-50 p-3"><div className="text-xs text-emerald-700">อนุมัติแล้ว</div><div className="mt-1 text-2xl font-bold text-emerald-800">{indicators.filter(i=>i.review_status==="approved").length}</div></div></div></Card>
-            <Card className="overflow-hidden"><div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาชื่อตัวชี้วัดหรือรหัส"/></div><select className="field !w-auto" value={catalogFilter} onChange={e=>setCatalogFilter(e.target.value)}><option value="all">ทุกมิติ</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>มิติที่ {n}</option>)}</select></div><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">รหัส / ชื่อ</th><th className="px-3 py-3 text-left">แหล่งข้อมูล</th><th className="px-3 py-3 text-left">เป้าหมาย / ความถี่</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{filteredDeptIndicators.length?filteredDeptIndicators.map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><div className="font-semibold">{i.source_code} · {i.name}</div><div className="mt-1 text-xs text-slate-400">มิติที่ {i.dimension_no||"–"}</div></td><td className="px-3 py-3 text-xs text-slate-500">{i.source_sheet} · แถว {i.source_row}</td><td className="px-3 py-3 text-xs">{i.target_text||"–"}<div className="mt-1 text-slate-400">{i.frequency_label||"ไม่ระบุรอบ"}</div><div className="mt-1 text-[10px] text-slate-500">เดือนปีงบฯ: {(i.schedule_months||[]).join(", ")||"ยังไม่กำหนด"}</div><input className="field mt-2 !py-1.5 text-xs" value={scheduleMonthDrafts[i.id] ?? (i.schedule_months||[]).join(",")} onChange={e=>setScheduleMonthDrafts(prev=>({...prev,[i.id]:e.target.value}))} placeholder="กำหนดเดือน 1–12 เช่น 1,4,10" aria-label="กำหนดเดือนที่ต้องรายงาน"/></td><td className="px-5 py-3 text-right"><div className="flex flex-col items-end gap-2"><button className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600" onClick={()=>saveScheduleMonths(i)}>บันทึกรอบ</button>{i.review_status==="approved"?<span className="pill bg-emerald-50 text-emerald-700">อนุมัติแล้ว</span>:<div className="flex justify-end gap-2"><button className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs text-rose-700" onClick={()=>reviewIndicator(i,false)}>ส่งกลับ</button><button className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white" onClick={()=>reviewIndicator(i,true)}>อนุมัติ</button></div>}</div></td></tr>):<tr><td colSpan={4} className="p-10 text-center text-slate-400">ยังไม่มีข้อมูลตัวชี้วัด กรุณานำเข้าไฟล์ Excel ต้นฉบับ</td></tr>}</tbody></table></div></Card>
-            <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตรวจสอบการจับคู่ตัวชี้วัดกลุ่มการพยาบาล</h2><p className="mt-1 text-xs text-slate-400">การจับคู่จากชื่อเหมือนกันเป็นเพียงข้อเสนอ ยังไม่รวมผลจนกว่าจะอนุมัติ</p></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัดหน่วยงาน</th><th className="px-3 py-3 text-left">ตัวชี้วัดกลุ่มการ</th><th className="px-3 py-3 text-left">วิธีรวมผล</th><th className="px-5 py-3 text-right">ดำเนินการ</th></tr></thead><tbody>{mappings.map(m=><tr key={m.id} className="border-t border-slate-100"><td className="px-5 py-3">{m.source_indicator?.name||"–"}<div className="text-xs text-slate-400">{m.source_indicator?.source_sheet}<div className="mt-1 text-[10px] text-slate-400">ตัวตั้ง: {m.source_indicator?.formula_numerator||"–"} · ตัวหาร: {m.source_indicator?.formula_denominator||"–"}</div></div></td><td className="px-3 py-3">{m.central_indicator?.name||"–"}<div className="mt-1 text-[10px] text-slate-400">ตัวตั้ง: {m.central_indicator?.formula_numerator||"–"} · ตัวหาร: {m.central_indicator?.formula_denominator||"–"}</div></td><td className="px-3 py-3 text-xs">{m.aggregation_method}</td><td className="px-5 py-3 text-right">{m.review_status==="rejected"?<span className="pill bg-rose-50 text-rose-700">ไม่อนุมัติ</span>:m.approved?<span className="pill bg-emerald-50 text-emerald-700">อนุมัติแล้ว</span>:<div className="flex justify-end gap-2"><button className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs text-rose-700" onClick={()=>reviewMapping(m,false)}>ไม่อนุมัติ</button><button className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white" disabled={m.aggregation_method==="latest"||m.source_indicator?.review_status!=="approved"||m.central_indicator?.review_status!=="approved"} onClick={()=>reviewMapping(m,true)}>อนุมัติ</button></div>}</td></tr>)}{!mappings.length&&<tr><td colSpan={4} className="p-8 text-center text-slate-400">ยังไม่มีข้อเสนอการจับคู่ · นำเข้าไฟล์ Excel ก่อน</td></tr>}</tbody></table></div></Card>
+            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">ทะเบียนตัวชี้วัดจากไฟล์ต้นฉบับ</h2><p className="mt-1 text-xs text-slate-400">นำเข้าแล้วเปิดใช้ให้หน่วยงานบันทึกได้ทันที</p></div><label className="btn-primary cursor-pointer"><CloudUpload size={16}/>{importBusy?"กำลังนำเข้า...":"นำเข้า Excel"}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={importBusy} onChange={e=>{const f=e.target.files?.[0];if(f)importWorkbook(f);e.currentTarget.value="";}}/></label></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-500">ตัวชี้วัดทั้งหมด</div><div className="mt-1 text-2xl font-bold">{indicators.length}</div></div><div className="rounded-xl bg-emerald-50 p-3"><div className="text-xs text-emerald-700">เปิดใช้งาน</div><div className="mt-1 text-2xl font-bold text-emerald-800">{indicators.filter(i=>i.is_active).length}</div></div><div className="rounded-xl bg-slate-100 p-3"><div className="text-xs text-slate-500">ปิดใช้งาน</div><div className="mt-1 text-2xl font-bold text-slate-700">{indicators.filter(i=>!i.is_active).length}</div></div></div></Card>
+            <Card className="overflow-hidden"><div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาชื่อตัวชี้วัดหรือรหัส"/></div><select className="field !w-auto" value={catalogFilter} onChange={e=>setCatalogFilter(e.target.value)}><option value="all">ทุกมิติ</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>มิติที่ {n}</option>)}</select></div><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">รหัส / ชื่อ</th><th className="px-3 py-3 text-left">แหล่งข้อมูล</th><th className="px-3 py-3 text-left">เป้าหมาย / ความถี่</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{filteredDeptIndicators.length?filteredDeptIndicators.map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><div className="font-semibold">{i.source_code} · {i.name}</div><div className="mt-1 text-xs text-slate-400">มิติที่ {i.dimension_no||"–"}</div></td><td className="px-3 py-3 text-xs text-slate-500">{i.source_sheet} · แถว {i.source_row}</td><td className="px-3 py-3 text-xs">{i.target_text||"–"}<div className="mt-1 text-slate-400">{i.frequency_label||"ไม่ระบุรอบ"}</div><div className="mt-1 text-[10px] text-slate-500">เดือนปีงบฯ: {(i.schedule_months||[]).join(", ")||"ยังไม่กำหนด"}</div><input className="field mt-2 !py-1.5 text-xs" value={scheduleMonthDrafts[i.id] ?? (i.schedule_months||[]).join(",")} onChange={e=>setScheduleMonthDrafts(prev=>({...prev,[i.id]:e.target.value}))} placeholder="กำหนดเดือน 1–12 เช่น 1,4,10" aria-label="กำหนดเดือนที่ต้องรายงาน"/></td><td className="px-5 py-3 text-right"><div className="flex flex-col items-end gap-2"><button className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600" onClick={()=>saveScheduleMonths(i)}>บันทึกรอบ</button>{i.is_active?<span className="pill bg-emerald-50 text-emerald-700">พร้อมใช้งาน</span>:<span className="pill bg-slate-100 text-slate-600">ปิดใช้งาน</span>}</div></td></tr>):<tr><td colSpan={4} className="p-10 text-center text-slate-400">ยังไม่มีข้อมูลตัวชี้วัด กรุณานำเข้าไฟล์ Excel ต้นฉบับ</td></tr>}</tbody></table></div></Card>
+            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">สรุปการเชื่อมโยงผลระดับองค์กร</h2><p className="mt-1 text-xs text-slate-400">รวมอัตโนมัติเฉพาะรายการที่ชื่อ สูตร ตัวตั้ง ตัวหาร และหน่วยตรงกัน รายการอื่นบันทึกผลที่ระดับกลุ่มการพยาบาลได้โดยตรง</p></div><span className="pill bg-teal-50 text-teal-700">เชื่อมอัตโนมัติ {mappings.filter(m=>m.approved&&m.aggregation_method!=="latest").length} รายการ</span></div></Card>
           </div>}
 
           {page==="settings" && <div className="grid gap-5 xl:grid-cols-2">
