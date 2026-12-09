@@ -12,6 +12,7 @@ export type IndicatorRow = {
   formula_denominator: string | null;
   aggregation_kind: "count" | "percentage" | "rate" | "latest" | "manual" | "unknown";
   rate_multiplier: number;
+  unit_label?: string | null;
   source_row: number;
   source_notes: string | null;
   review_status: "pending_review" | "approved" | "needs_revision" | "inactive";
