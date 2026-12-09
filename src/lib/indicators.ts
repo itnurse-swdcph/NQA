@@ -108,6 +108,7 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
         const cells = vals.map(text);
         const joined = cells.filter(Boolean).join(" ");
         if (r === item.row - 1 || /มิติที่\s*[1-6]/.test(joined)) continue;
+        if (isCentral && r === item.row && vals[6]) { notes.push(text(vals[6])); continue; }
         const numeratorIndex = cells.findIndex(v => v.includes("ตัวตั้ง") || /^A\s*=/.test(v));
         const denominatorIndex = cells.findIndex(v => v.includes("ตัวหาร") || /^B\s*=/.test(v));
         if (numeratorIndex >= 0) {
