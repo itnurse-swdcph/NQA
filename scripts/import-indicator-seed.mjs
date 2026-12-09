@@ -85,7 +85,6 @@ const candidateRows = [...candidates.values()];
 for (let i = 0; i < candidateRows.length; i += 300) {
   const { error } = await supabase.from("indicator_mappings").upsert(candidateRows.slice(i, i + 300), {
     onConflict: "source_department_id,source_indicator_id,central_indicator_id",
-    ignoreDuplicates: true,
   });
   if (error) throw error;
 }
