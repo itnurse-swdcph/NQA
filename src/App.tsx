@@ -269,30 +269,77 @@ export default function App() {
   const entryMap = useMemo(() => new Map<string, Entry>(currentEntries.map(e => [e.indicator_id, e] as const)), [currentEntries]);
   const centralEntryMap = useMemo(() => new Map<string, Entry>(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e] as const)), [allEntries, selectedMonth]);
   const isSafeAutoMapping = (m: any) => {
-    const source = m.source_indicator;
-    const centralIndicator = m.central_indicator;
-    const formulasMatch = normalize(source?.formula_numerator || "") === normalize(centralIndicator?.formula_numerator || "") &&
-      normalize(source?.formula_denominator || "") === normalize(centralIndicator?.formula_denominator || "");
-    const formulasPresent = Boolean(source?.formula_numerator && centralIndicator?.formula_numerator) &&
-      (m.aggregation_method !== "sum_components" || Boolean(source?.formula_denominator && centralIndicator?.formula_denominator));
-    const expectedMethod = ["percentage", "rate"].includes(centralIndicator?.aggregation_kind) ? "sum_components" :
-      centralIndicator?.aggregation_kind === "count" ? "sum_values" : null;
-    const centralRecord = indicators.find(item => item.id === m.central_indicator_id);
-    const manualByWorkbook = /กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง/.test(centralRecord?.source_notes || centralIndicator?.source_notes || "");
-    return Boolean(!manualByWorkbook && m.approved && expectedMethod && m.aggregation_method === expectedMethod && formulasPresent && formulasMatch &&
-      normalize(source?.name || "") === normalize(centralIndicator?.name || "") &&
-      Number(source?.rate_multiplier || 1) === Number(centralIndicator?.rate_multiplier || 1));
+    const centralRecord = indicators.find(item => item.id === m.central_indicator_id) || m.central_indicator;
+    const notes = centralRecord?.source_notes || "";
+    const manualByWorkbook = /กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง/.test(notes);
+    const expectedMethod = ["percentage", "rate"].includes(centralRecord?.aggregation_kind) ? "sum_components" :
+      centralRecord?.aggregation_kind === "count" ? "sum_values" : null;
+    return Boolean(!manualByWorkbook && m.approved && expectedMethod && m.aggregation_method === expectedMethod);
   };
+  const workbookAutoIds = useMemo(() => new Set(indicators
+    .filter(item => item.scope === "central" && item.is_active &&
+      /(?:วิธี(?:บันทึก|ดึง)|ดึงมาจาก|ดึงจาก|นับจาก|รวบรวมจาก)/.test(item.source_notes || "") &&
+      !/กลุ่มการพยาบาล(?:บันทึก|กรอก)เอง/.test(item.source_notes || "") &&
+      !/ตัวชี้วัดที่\s*6\.4\./.test(item.source_notes || ""))
+    .map(item => item.id)), [indicators]);
   const productivityCentralIds = useMemo(() => new Set(indicators
     .filter(item => item.scope === "central" && item.source_sheet === "กลุ่มการ" && item.name.includes("หน่วยบริการพยาบาลที่มีผลิตภาพตามเกณฑ์"))
     .map(item => item.id)), [indicators]);
   const autoIds = useMemo(() => {
-    const grouped = new Map<string, any[]>();
-    for (const mapping of mappings) grouped.set(mapping.central_indicator_id, [...(grouped.get(mapping.central_indicator_id) || []), mapping]);
-    const ids = new Set([...grouped.entries()].filter(([, rows]) => rows.length > 0 && rows.every(isSafeAutoMapping)).map(([id]) => id));
+    const ids = new Set<string>(workbookAutoIds);
+    for (const mapping of mappings) if (isSafeAutoMapping(mapping)) ids.add(mapping.central_indicator_id);
     for (const id of productivityCentralIds) ids.add(id);
     return ids;
-  }, [mappings, indicators, productivityCentralIds]);
+  }, [mappings, indicators, productivityCentralIds, workbookAutoIds]);
+  const collectAutoMappings = (centralIndicator: Indicator) => {
+    const approved = mappings.filter(mapping => mapping.central_indicator_id === centralIndicator.id && isSafeAutoMapping(mapping));
+    const mappedDepartments = new Set(approved.map(mapping => mapping.source_department_id));
+    const notes = centralIndicator.source_notes || "";
+    const noteText = normalize(notes);
+    const sourceCodes = new Set<string>();
+    for (const match of notes.matchAll(/(?:ตัวชี้วัด(?:ที่)?|ข้อ)\s*(\d+(?:\.\d+)+)/g)) sourceCodes.add(match[1]);
+    const isReadmission = /กลับมารักษาซ้ำ|readmission/i.test(centralIndicator.name);
+    const isCentralInfection = /ติดเชื้อในโรงพยาบาล|การติดเชื้อ/.test(centralIndicator.name) && /\bIC\b|IC's/i.test(notes);
+    const excludesIc = /ยกเว้น\s*IC/.test(notes);
+    const inferred: any[] = [];
+    for (const department of departments.filter(item => item.department_type === "unit" && !mappedDepartments.has(item.id))) {
+      if (isReadmission && !department.is_ipd) continue;
+      const linkedIds = new Set(managementAssignments.filter(link => link.department_id === department.id).map(link => link.indicator_id));
+      const candidates = managementIndicators.filter(source => linkedIds.has(source.id));
+      const allowed = candidates.filter(source => {
+        const sourceName = normalize(source.name || "");
+        const codeMatch = sourceCodes.has(String(source.source_code || "").trim());
+        const exactMention = Boolean(sourceName && noteText.includes(sourceName));
+        const titleMatch = Boolean(sourceName && (normalize(centralIndicator.name).includes(sourceName) || sourceName.includes(normalize(centralIndicator.name))));
+        if (isCentralInfection) return /IC|ติดเชื้อ/.test(department.name) && codeMatch;
+        if (excludesIc && /ควบคุมและป้องกันการติดเชื้อ|\bIC\b/.test(department.name)) return false;
+        return codeMatch || exactMention || titleMatch;
+      });
+      if (allowed.length === 1) inferred.push({
+        central_indicator_id: centralIndicator.id,
+        source_department_id: department.id,
+        source_indicator_id: allowed[0].id,
+        source_indicator: allowed[0],
+        central_indicator: centralIndicator,
+        approved: true,
+        aggregation_method: ["percentage", "rate"].includes(centralIndicator.aggregation_kind) ? "sum_components" : "sum_values",
+      });
+      else if (allowed.length > 1) {
+        const explicit = allowed.filter(source => noteText.includes(normalize(source.name || "")));
+        const chosen = explicit.length === 1 ? explicit[0] : allowed.find(source => sourceCodes.has(String(source.source_code || "").trim()));
+        if (chosen) inferred.push({
+          central_indicator_id: centralIndicator.id,
+          source_department_id: department.id,
+          source_indicator_id: chosen.id,
+          source_indicator: chosen,
+          central_indicator: centralIndicator,
+          approved: true,
+          aggregation_method: ["percentage", "rate"].includes(centralIndicator.aggregation_kind) ? "sum_components" : "sum_values",
+        });
+      }
+    }
+    return [...approved, ...inferred];
+  };
   const aggregateMap = useMemo(() => {
     const result = new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const));
     for (const centralIndicatorId of autoIds) {
@@ -335,7 +382,7 @@ export default function App() {
         }
         continue;
       }
-      const indicatorMappings = mappings.filter(mapping => mapping.central_indicator_id === centralIndicatorId && isSafeAutoMapping(mapping));
+      const indicatorMappings = collectAutoMappings(indicator);
       if (!indicatorMappings.length) continue;
       for (let month = 1; month <= 12; month += 1) {
         const sourceRows = indicatorMappings.map(mapping => allEntries.find(entry =>
@@ -347,7 +394,19 @@ export default function App() {
         let numerator: number | null = null;
         let denominator: number | null = null;
         let value: number | null = null;
-        if (indicator.aggregation_kind === "count" && sourceRows.every(row => row?.value_numeric !== null && row?.value_numeric !== undefined)) {
+        const unitPassCount = /(?:จำนวนหน่วยงานที่ผ่าน|นับจำนวนหน่วยงานที่|จำนวนหน่วยงานที่มีการบันทึกข้อมูล)/.test(indicator.source_notes || "");
+        if (unitPassCount && sourceRows.every(row => row?.entry_status === "entered")) {
+          const sourceIndicators = indicatorMappings.map(mapping => managementIndicators.find(item => item.id === mapping.source_indicator_id));
+          numerator = sourceRows.reduce((sum, row, index) => {
+            const sourceIndicator = sourceIndicators[index];
+            const sourceValue = row ? valueOf(row, sourceIndicator?.aggregation_kind, sourceIndicator?.rate_multiplier || 1) : null;
+            return sum + (sourceValue !== null && sourceIndicator && evaluateTarget(sourceValue, sourceIndicator.target_text) === "pass" ? 1 : 0);
+          }, 0);
+          denominator = indicatorMappings.length;
+          value = denominator > 0 ? numerator / denominator * 100 : null;
+        } else if (/^จำนวน/.test(indicator.name) && /อุบัติการณ์/.test(indicator.name) && sourceRows.every(row => row?.entry_status === "entered" && row.value_numeric !== null)) {
+          value = sourceRows.reduce((sum, row) => sum + Number(row?.value_numeric || 0), 0);
+        } else if (indicator.aggregation_kind === "count" && sourceRows.every(row => row?.value_numeric !== null && row?.value_numeric !== undefined)) {
           value = sourceRows.reduce((sum, row) => sum + Number(row?.value_numeric || 0), 0);
         } else if (["percentage", "rate"].includes(indicator.aggregation_kind) && sourceRows.every(row => row?.numerator !== null && row?.numerator !== undefined && row?.denominator !== null && row?.denominator !== undefined)) {
           numerator = sourceRows.reduce((sum, row) => sum + Number(row?.numerator || 0), 0);
