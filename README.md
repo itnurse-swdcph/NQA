@@ -25,6 +25,8 @@ Before first use, add an Edge Function secret named `NQA_BOOTSTRAP_SECRET` in Su
 - Other nursing areas use their corresponding source worksheets.
 - Nursing Group is the central account and can view/download all unit reports.
 - Department data is restricted by RLS to the active department session.
+- Unit entries save directly; there is no submission, review, or approval step for recorded values.
+- Users can search indicators by code or name and save several changed values together.
 - Historical edits create before/after audit records.
 - Imported indicators are available for direct entry immediately. Central indicators aggregate automatically only when names, formulas, and rate multipliers match; other central results can be entered directly.
 
