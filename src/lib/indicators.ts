@@ -59,9 +59,14 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(await file.arrayBuffer());
   const result: IndicatorRow[] = [];
+  const ipdSheets = new Set([
+    "IPD", "IPDรวมทุกตึก", "กุมารฯ", "อญ", "อช.", "ปาริฉัตร", "สงฆ์อาพาธ",
+    "สูติ-นรีเวช", "ศัลยกรรม", "Ortho", "รักษ์ใจ", "พวงชมพู", "เคมีบำบัด", "Stroke",
+  ]);
 
   workbook.eachSheet((sheet) => {
     const sheetName = sheet.name.trim();
+    if (sheetName === "สรุปตัวชี้วัดรวม") return;
     const isCentral = sheetName === "กลุ่มการ";
     const headerText = [1,2,3,4,5].flatMap(r => {
       const row = sheet.getRow(r);
@@ -77,14 +82,17 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
       const joined = values.slice(0, 8).map(text).join(" ");
       const dim = joined.match(/มิติที่\s*([1-6])/);
       if (dim) dimension = Number(dim[1]);
+      const first = text(values[0]);
+      const isNewDefinition = first.startsWith("ตัวชี้วัดที่") && normalize(text(values[2])).includes("นิยาม") && text(values[3]);
 
       if (isCentral) {
-        if (text(values[0]).startsWith("ตัวชี้วัดที่") && text(values[3])) {
+        if (first.startsWith("ตัวชี้วัดที่") && text(values[3])) {
           candidates.push({ row: r, code: text(values[1]), name: text(values[3]), target: text(values[4]) || null, frequency: text(values[5]) || null, dimension });
         }
+      } else if (isNewDefinition) {
+        candidates.push({ row: r, code: text(values[1]), name: text(values[3]), target: text(values[4]) || null, frequency: text(values[5]) || null, dimension });
       } else if (typeof values[0] === "number" && text(values[1])) {
-        const frequency = ["IC","ICU","NICU"].includes(sheetName) ? (text(values[3]) || null) : null;
-        candidates.push({ row: r, code: text(values[0]), name: text(values[1]), target: text(values[2]) || null, frequency, dimension });
+        candidates.push({ row: r, code: text(values[0]), name: text(values[1]), target: text(values[2]) || null, frequency: text(values[3]) || null, dimension });
       }
     }
 
@@ -97,16 +105,21 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
       for (let r = item.row; r < Math.min(nextRow, item.row + 8); r++) {
         const row = sheet.getRow(r);
         const vals = Array.from({length: Math.max(sheet.columnCount, 8)}, (_, i) => row.getCell(i + 1).value);
-        const first = text(vals[0]);
-        const joined = vals.slice(0, 8).map(text).filter(Boolean).join(" ");
+        const cells = vals.map(text);
+        const joined = cells.filter(Boolean).join(" ");
         if (r === item.row - 1 || /มิติที่\s*[1-6]/.test(joined)) continue;
-        if (first.includes("ตัวตั้ง") || first.toUpperCase().startsWith("A=")) numerator = text(vals[2] || vals[1] || first);
-        else if (first.includes("ตัวหาร") || first.toUpperCase().startsWith("B=")) denominator = text(vals[2] || vals[1] || first);
-        else if (joined.startsWith("A=") && !numerator) numerator = joined.slice(2).trim();
-        else if (joined.startsWith("B=") && !denominator) denominator = joined.slice(2).trim();
-        else if (r > item.row && first && !numerator && /^(จำนวน|ผลรวม|นับจำนวน)/.test(first)) numerator = first;
-        else if (r > item.row && first && numerator && !denominator && /^(จำนวน|ผลรวม|นับจำนวน)/.test(first)) denominator = first;
-        if (isCentral && r === item.row && vals[6]) notes.push(text(vals[6]));
+        if (isCentral && r === item.row && vals[6]) { notes.push(text(vals[6])); continue; }
+        const numeratorIndex = cells.findIndex(v => v.includes("ตัวตั้ง") || /^A\s*=/.test(v));
+        const denominatorIndex = cells.findIndex(v => v.includes("ตัวหาร") || /^B\s*=/.test(v));
+        if (numeratorIndex >= 0) {
+          const marker = cells[numeratorIndex];
+          numerator = cells.slice(numeratorIndex + 1).find(Boolean) || marker.replace(/^A\s*=\s*/i, "") || null;
+        } else if (denominatorIndex >= 0) {
+          const marker = cells[denominatorIndex];
+          denominator = cells.slice(denominatorIndex + 1).find(Boolean) || marker.replace(/^B\s*=\s*/i, "") || null;
+        } else if (isCentral && r === item.row && vals[6]) {
+          notes.push(text(vals[6]));
+        }
       }
 
       const schedule = scheduleFrom(item.frequency || "", hasMonthColumns);
@@ -133,7 +146,21 @@ export async function parseIndicatorWorkbook(file: File): Promise<IndicatorRow[]
     });
   });
 
-  return result;
+  const ipdRows = result.filter(row => ipdSheets.has(row.source_sheet));
+  const canonicalIpd = ipdRows.filter(row => row.source_sheet === "IPD" || row.source_sheet === "IPDรวมทุกตึก");
+  const sharedIpd = canonicalIpd.length ? canonicalIpd : ipdRows.filter(row => row.source_sheet !== "สูติ-นรีเวช");
+  const sharedByKey = new Map<string, IndicatorRow>();
+  for (const row of sharedIpd) {
+    const key = `${normalize(row.source_code)}|${normalize(row.name)}`;
+    if (!sharedByKey.has(key)) sharedByKey.set(key, { ...row, source_sheet: "IPD" });
+  }
+  const sharedKeys = new Set(sharedByKey.keys());
+  const obstetricExtras = ipdRows
+    .filter(row => row.source_sheet === "สูติ-นรีเวช")
+    .filter(row => !sharedKeys.has(`${normalize(row.source_code)}|${normalize(row.name)}`))
+    .map(row => ({ ...row, source_sheet: "IPD_OBGYN" }));
+  const otherRows = result.filter(row => !ipdSheets.has(row.source_sheet));
+  return [...otherRows, ...sharedByKey.values(), ...obstetricExtras];
 }
 
 export function evaluateTarget(value: number | null, target: string | null): "pass" | "fail" | "review" {

@@ -72,6 +72,7 @@ export default function App() {
   const [entryNote, setEntryNote] = useState("");
   const [entryDrafts, setEntryDrafts] = useState<Record<string, { numerator: string; denominator: string; value: string; note: string }>>({});
   const [search, setSearch] = useState("");
+  const [entrySearch, setEntrySearch] = useState("");
   const [reportDepartment, setReportDepartment] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem("nqa-profile") || "null")?.type === "central" ? "all" : "self"; } catch { return "self"; }
   });
@@ -134,7 +135,7 @@ export default function App() {
         const { data: aggregateData, error: aggregateError } = await supabase.from("indicator_aggregates").select("*").eq("fiscal_year_id", fyData?.id || "");
         if (aggregateError) throw aggregateError;
         setAggregates(aggregateData || []);
-        const { data: mapData, error: mapError } = await supabase.from("indicator_mappings").select("*,source_indicator:indicators!indicator_mappings_source_indicator_id_fkey(name,source_sheet,aggregation_kind,review_status,formula_numerator,formula_denominator,rate_multiplier,target_text),central_indicator:indicators!indicator_mappings_central_indicator_id_fkey(name,review_status,formula_numerator,formula_denominator,rate_multiplier,target_text)");
+        const { data: mapData, error: mapError } = await supabase.from("indicator_mappings").select("*,source_indicator:indicators!indicator_mappings_source_indicator_id_fkey(name,source_sheet,aggregation_kind,review_status,formula_numerator,formula_denominator,rate_multiplier,target_text),central_indicator:indicators!indicator_mappings_central_indicator_id_fkey(name,aggregation_kind,review_status,formula_numerator,formula_denominator,rate_multiplier,target_text)");
         if (!mapError) setMappings(mapData || []);
       } else {
         const { data: links, error: linkError } = await supabase.from("department_indicators").select("indicator:indicators(*)").eq("department_id", activeProfile.id).eq("is_enabled", true);
@@ -173,7 +174,7 @@ export default function App() {
 
   const doBootstrap = async () => {
     if (!bootstrapSecret) return notify("error", "กรุณากรอกรหัส Bootstrap");
-    if (setupPassword.length < 4) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 4 ตัวอักษร");
+    if (setupPassword.length < 8) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 8 ตัวอักษร");
     setLoading(true);
     try {
       const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword, bootstrapSecret });
@@ -197,9 +198,10 @@ export default function App() {
   };
 
   const logout = async () => {
+    if (Object.keys(entryDrafts).length && !window.confirm("มีรายการที่ยังไม่ได้บันทึก ต้องการออกจากระบบและทิ้งการแก้ไขหรือไม่?")) return;
     try { if (token) await authAction({ action: "logout", token }); } catch { /* local session is still cleared */ }
     sessionStorage.removeItem("nqa-session"); sessionStorage.removeItem("nqa-profile");
-    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]); setAggregates([]);
+    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]); setAggregates([]); setEntryDrafts({}); setEntrySearch("");
     setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
   };
 
@@ -208,9 +210,14 @@ export default function App() {
   const due = useMemo(() => deptIndicators.filter(i => isDueInMonth(i, selectedMonth)), [deptIndicators, selectedMonth]);
   // Keep indicators with an unspecified schedule visible and editable; only explicitly scheduled indicators for other months are hidden.
   const entryRows = useMemo(() => deptIndicators.filter(i => isDueInMonth(i, selectedMonth) || !Array.isArray(i.schedule_months) || i.schedule_months.length === 0), [deptIndicators, selectedMonth]);
+  const visibleEntryRows = useMemo(() => entryRows.filter(i =>
+    (dimFilter === null || i.dimension_no === dimFilter) &&
+    (!entrySearch.trim() || `${i.source_code} ${i.name}`.toLocaleLowerCase().includes(entrySearch.trim().toLocaleLowerCase()))
+  ), [entryRows, dimFilter, entrySearch]);
+  const dirtyEntryIndicators = useMemo(() => entryRows.filter(i => Boolean(entryDrafts[i.id])), [entryRows, entryDrafts]);
   const centralDueRows = useMemo(() => central
     ? departments.filter(d => d.department_type === "unit").flatMap(d =>
-        indicators.filter(i => i.scope === "department" && i.review_status === "approved" && i.source_sheet === d.source_sheet &&
+        indicators.filter(i => i.scope === "department" && i.is_active && indicatorAppliesToDepartment(i, d) &&
           isDueInMonth(i, selectedMonth))
           .map(indicator => ({ departmentId: d.id, indicator }))
       )
@@ -218,7 +225,24 @@ export default function App() {
   const currentEntries = useMemo(() => visibleEntries.filter(e => e.month_index === selectedMonth), [visibleEntries, selectedMonth]);
   const entryMap = useMemo(() => new Map<string, Entry>(currentEntries.map(e => [e.indicator_id, e] as const)), [currentEntries]);
   const centralEntryMap = useMemo(() => new Map<string, Entry>(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e] as const)), [allEntries, selectedMonth]);
-  const autoIds = useMemo(() => new Set<string>(mappings.filter(m => m.approved).map(m => m.central_indicator_id)), [mappings]);
+  const isSafeAutoMapping = (m: any) => {
+    const source = m.source_indicator;
+    const centralIndicator = m.central_indicator;
+    const formulasMatch = normalize(source?.formula_numerator || "") === normalize(centralIndicator?.formula_numerator || "") &&
+      normalize(source?.formula_denominator || "") === normalize(centralIndicator?.formula_denominator || "");
+    const formulasPresent = Boolean(source?.formula_numerator && centralIndicator?.formula_numerator) &&
+      (m.aggregation_method !== "sum_components" || Boolean(source?.formula_denominator && centralIndicator?.formula_denominator));
+    const expectedMethod = ["percentage", "rate"].includes(centralIndicator?.aggregation_kind) ? "sum_components" :
+      centralIndicator?.aggregation_kind === "count" ? "sum_values" : null;
+    return Boolean(m.approved && expectedMethod && m.aggregation_method === expectedMethod && formulasPresent && formulasMatch &&
+      normalize(source?.name || "") === normalize(centralIndicator?.name || "") &&
+      Number(source?.rate_multiplier || 1) === Number(centralIndicator?.rate_multiplier || 1));
+  };
+  const autoIds = useMemo(() => {
+    const grouped = new Map<string, any[]>();
+    for (const mapping of mappings) grouped.set(mapping.central_indicator_id, [...(grouped.get(mapping.central_indicator_id) || []), mapping]);
+    return new Set([...grouped.entries()].filter(([, rows]) => rows.length > 0 && rows.every(isSafeAutoMapping)).map(([id]) => id));
+  }, [mappings]);
   const aggregateMap = useMemo(() => new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const)), [aggregates]);
   const dueStats = useMemo(() => {
     if (central) {
@@ -243,7 +267,7 @@ export default function App() {
       if (central) {
         for (const department of departments.filter(d => d.department_type === "unit")) {
           for (const indicator of indicators) {
-            if (indicator.scope !== "department" || indicator.review_status !== "approved" || indicator.source_sheet !== department.source_sheet || !isDueInMonth(indicator, month)) continue;
+            if (indicator.scope !== "department" || !indicator.is_active || !indicatorAppliesToDepartment(indicator, department) || !isDueInMonth(indicator, month)) continue;
             total += 1;
             if (recorded.has(`${department.id}:${indicator.id}:${month}`)) complete += 1;
           }
@@ -271,7 +295,7 @@ export default function App() {
     return [1,2,3,4,5,6].map(dimension => {
       const rows = central
         ? departments.filter(d => d.department_type === "unit").flatMap(d => indicators
-            .filter(i => i.scope === "department" && i.review_status === "approved" && i.source_sheet === d.source_sheet && i.dimension_no === dimension && isDueInMonth(i, selectedMonth))
+            .filter(i => i.scope === "department" && i.is_active && indicatorAppliesToDepartment(i, d) && i.dimension_no === dimension && isDueInMonth(i, selectedMonth))
             .map(indicator => ({ departmentId: d.id, indicator })))
         : due.filter(indicator => indicator.dimension_no === dimension).map(indicator => ({ departmentId: profile?.id || "", indicator }));
       const recordedRows = rows.filter(x => {
@@ -292,8 +316,8 @@ export default function App() {
     (!search || i.name.toLowerCase().includes(search.toLowerCase()) || i.source_code.includes(search))
   ), [catalogIndicators, catalogFilter, search]);
 
-  const saveInlineEntry = async (indicator: Indicator) => {
-    if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
+  const buildEntryPayload = (indicator: Indicator): { payload: Record<string, any> | null; error?: string } => {
+    if (!profile || !fy) return { payload: null, error: "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ" };
     const old = entries.find(e => e.indicator_id === indicator.id && e.month_index === selectedMonth);
     const draft = entryDrafts[indicator.id] || {
       numerator: old?.numerator == null ? (indicator.aggregation_kind === "count" && old?.value_numeric != null ? String(old.value_numeric) : "") : String(old.numerator),
@@ -304,27 +328,54 @@ export default function App() {
     const numerator = draft.numerator.trim() === "" ? null : Number(draft.numerator);
     const denominator = draft.denominator.trim() === "" ? null : Number(draft.denominator);
     const manualValue = draft.value.trim() === "" ? null : Number(draft.value);
-    if (draft.numerator.trim() && !Number.isFinite(numerator)) return notify("error", "ตัวตั้งต้องเป็นตัวเลข");
-    if (draft.denominator.trim() && !Number.isFinite(denominator)) return notify("error", "ตัวหารต้องเป็นตัวเลข");
-    if (draft.value.trim() && !Number.isFinite(manualValue)) return notify("error", "ผลลัพธ์ต้องเป็นตัวเลข");
-    if (denominator === 0) return notify("error", "ตัวหารต้องไม่เป็นศูนย์");
+    if (draft.numerator.trim() && !Number.isFinite(numerator)) return { payload: null, error: "ตัวตั้งต้องเป็นตัวเลข" };
+    if (draft.denominator.trim() && !Number.isFinite(denominator)) return { payload: null, error: "ตัวหารต้องเป็นตัวเลข" };
+    if (draft.value.trim() && !Number.isFinite(manualValue)) return { payload: null, error: "ผลลัพธ์ต้องเป็นตัวเลข" };
+    if (denominator === 0) return { payload: null, error: "ตัวหารต้องไม่เป็นศูนย์" };
     let calculated: number | null = null;
     if (indicator.aggregation_kind === "count") calculated = numerator ?? manualValue;
     else if (numerator !== null && denominator !== null && denominator > 0) {
       calculated = numerator / denominator * (indicator.aggregation_kind === "percentage" ? 100 : (indicator.rate_multiplier || 1));
     } else calculated = manualValue;
-    if (calculated === null || !Number.isFinite(calculated)) return notify("error", "กรุณากรอกตัวตั้งและตัวหารให้ครบ หรือกรอกผลลัพธ์");
-    const payload = {
+    if (calculated === null || !Number.isFinite(calculated)) return { payload: null, error: "กรุณากรอกตัวตั้งและตัวหารให้ครบ หรือกรอกผลลัพธ์" };
+    return { payload: {
       department_id: profile.id, indicator_id: indicator.id, fiscal_year_id: fy.id, month_index: selectedMonth,
       value_numeric: calculated, numerator, denominator, entry_status: "entered",
       note: draft.note.trim() || null, updated_at: new Date().toISOString()
-    };
+    } };
+  };
+
+  const saveInlineEntry = async (indicator: Indicator) => {
+    const result = buildEntryPayload(indicator);
+    if (!result.payload) return notify("error", result.error || "ข้อมูลไม่ครบ");
     setLoading(true);
     try {
-      const { error } = await supabase.from("indicator_entries").upsert(payload, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
+      const { error } = await supabase.from("indicator_entries").upsert(result.payload, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
       if (error) throw error;
-      notify("success", `บันทึก “${indicator.source_code}” เรียบร้อย · ${evaluateTarget(calculated, indicator.target_text)==="pass"?"ผ่านเกณฑ์":evaluateTarget(calculated, indicator.target_text)==="fail"?"ไม่ผ่านเกณฑ์":"รอตรวจสอบเกณฑ์"}`);
+      notify("success", `บันทึก “${indicator.source_code}” เรียบร้อย`);
       setEntryDrafts(prev => { const next = { ...prev }; delete next[indicator.id]; return next; });
+      if (profile) await loadWorkspace(profile);
+    } catch (e: any) { notify("error", e.message || "บันทึกข้อมูลไม่สำเร็จ"); }
+    finally { setLoading(false); }
+  };
+
+  const saveChangedEntries = async () => {
+    if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
+    if (!dirtyEntryIndicators.length) return notify("info", "ไม่มีรายการที่แก้ไข");
+    const prepared = dirtyEntryIndicators.map(indicator => ({ indicator, result: buildEntryPayload(indicator) }));
+    const invalid = prepared.filter(item => !item.result.payload);
+    if (invalid.length) {
+      const first = invalid[0];
+      return notify("error", `${first.indicator.source_code}: ${first.result.error || "ข้อมูลไม่ครบ"} · ตรวจสอบ ${invalid.length} รายการ`);
+    }
+    const payloads = prepared.map(item => item.result.payload!);
+    setLoading(true);
+    try {
+      const { error } = await supabase.from("indicator_entries").upsert(payloads, { onConflict: "department_id,indicator_id,fiscal_year_id,month_index" });
+      if (error) throw error;
+      const savedIds = new Set(dirtyEntryIndicators.map(indicator => indicator.id));
+      setEntryDrafts(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !savedIds.has(id))));
+      notify("success", `บันทึก ${payloads.length} รายการเรียบร้อย`);
       await loadWorkspace(profile);
     } catch (e: any) { notify("error", e.message || "บันทึกข้อมูลไม่สำเร็จ"); }
     finally { setLoading(false); }
@@ -336,10 +387,10 @@ export default function App() {
     try {
       const parsed = await parseIndicatorWorkbook(file);
       if (!parsed.length) throw new Error("ไม่พบรายการตัวชี้วัดในไฟล์");
-      const importRows = parsed.map(({ review_status, is_active, ...row }) => row);
+      const importRows = parsed.map(row => ({ ...row, review_status: "approved" as const, is_active: true }));
       const { data: inserted, error } = await supabase.from("indicators").upsert(importRows, { onConflict: "scope,source_sheet,source_row" }).select("id,scope,source_sheet,source_code,name,aggregation_kind,formula_numerator,formula_denominator,rate_multiplier");
       if (error) throw error;
-      const { data: deptData, error: deptError } = await supabase.from("departments").select("id,source_sheet,is_ipd,department_type");
+      const { data: deptData, error: deptError } = await supabase.from("departments").select("id,code,source_sheet,is_ipd,department_type");
       if (deptError) throw deptError;
       const links: any[] = [];
       for (const ind of inserted || []) {
@@ -361,10 +412,16 @@ export default function App() {
         for (const d of deptMetrics) {
           if (normalize(d.name) !== key) continue;
           const targetDepartments = indDepartments(d.source_sheet, deptData || []);
-          const method = (c.aggregation_kind === "percentage" || c.aggregation_kind === "rate") && c.formula_numerator && c.formula_denominator && d.formula_numerator && d.formula_denominator && c.rate_multiplier === d.rate_multiplier ? "sum_components"
-            : c.aggregation_kind === "count" ? "sum_values" : "latest";
+          const formulasMatch = normalize(c.formula_numerator || "") === normalize(d.formula_numerator || "") &&
+            normalize(c.formula_denominator || "") === normalize(d.formula_denominator || "");
+          const canSumComponents = (c.aggregation_kind === "percentage" || c.aggregation_kind === "rate") &&
+            c.formula_numerator && c.formula_denominator && d.formula_numerator && d.formula_denominator &&
+            c.rate_multiplier === d.rate_multiplier && formulasMatch;
+          const canSumValues = c.aggregation_kind === "count" && d.aggregation_kind === "count" && formulasMatch;
+          if (!canSumComponents && !canSumValues) continue;
+          const method = canSumComponents ? "sum_components" : "sum_values";
           for (const dep of targetDepartments) {
-            const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: false, review_note: "จับคู่จากชื่อที่ตรงกัน รอผู้ดูแลตรวจสอบนิยามและตัวหารก่อนอนุมัติ" };
+            const row = { source_department_id: dep.id, source_indicator_id: d.id, central_indicator_id: c.id, aggregation_method: method, approved: true, review_status: "approved", review_note: "รวมอัตโนมัติเฉพาะชื่อและสูตรที่ตรงกัน" };
             candidateMap.set(`${dep.id}:${d.id}:${c.id}`, row);
           }
         }
@@ -374,41 +431,23 @@ export default function App() {
         const { error: mapErr } = await supabase.from("indicator_mappings").upsert(candidates.slice(i,i+300), { onConflict: "source_department_id,source_indicator_id,central_indicator_id", ignoreDuplicates: true });
         if (mapErr) throw mapErr;
       }
-      notify("success", `นำเข้ารายการ ${inserted?.length || parsed.length} รายการ และผูกกับหน่วยงาน ${links.length} รายการแล้ว (ยังรอตรวจสอบก่อนใช้คำนวณ)`);
+      notify("success", `นำเข้า ${inserted?.length || parsed.length} ตัวชี้วัดและพร้อมบันทึกแล้ว · เชื่อมผลอัตโนมัติเฉพาะรายการที่ชื่อและสูตรตรงกัน`);
       await loadWorkspace(profile);
     } catch (e: any) { notify("error", e.message || "นำเข้า Excel ไม่สำเร็จ"); }
     finally { setImportBusy(false); }
   };
 
   function indDepartments(sheet: string, all: any[]) {
-    return sheet === "IPD" ? all.filter(d => d.is_ipd) : all.filter(d => d.department_type === "unit" && d.source_sheet === sheet);
+    if (sheet === "IPD") return all.filter(d => d.is_ipd);
+    if (sheet === "IPD_OBGYN") return all.filter(d => d.code === "IPD_OBGYN");
+    return all.filter(d => d.department_type === "unit" && d.source_sheet === sheet);
   }
 
-  const reviewMapping = async (mapping: any, approved: boolean) => {
-    try {
-      const { error } = await supabase.from("indicator_mappings").update({
-        approved, review_status: approved ? "approved" : "rejected", validated_by_department_id: profile?.id, validated_at: new Date().toISOString(),
-        review_note: approved ? "ผู้ดูแลอนุมัติหลังตรวจสอบนิยามแล้ว" : "ไม่อนุมัติการรวมผล"
-      }).eq("id", mapping.id);
-      if (error) throw error;
-      setMappings(prev => prev.map(m => m.id === mapping.id ? { ...m, approved, review_status: approved ? "approved" : "rejected" } : m));
-      notify("success", approved ? "อนุมัติการจับคู่แล้ว" : "ยกเลิกการจับคู่แล้ว");
-      if (profile) await loadWorkspace(profile);
-    } catch (e: any) { notify("error", e.message || "ปรับสถานะไม่สำเร็จ"); }
-  };
-
-  const reviewIndicator = async (indicator: Indicator, approved: boolean) => {
-    try {
-      const { error } = await supabase.from("indicators").update({
-        review_status: approved ? "approved" : "needs_revision",
-        updated_at: new Date().toISOString()
-      }).eq("id", indicator.id);
-      if (error) throw error;
-      setIndicators(prev => prev.map(i => i.id === indicator.id ? { ...i, review_status: approved ? "approved" : "needs_revision" } : i));
-      notify("success", approved ? "อนุมัติตัวชี้วัดแล้ว หน่วยงานจะเห็นรายการนี้" : "ส่งตัวชี้วัดกลับเพื่อแก้ไขแล้ว");
-      if (profile) await loadWorkspace(profile);
-    } catch (e: any) { notify("error", e.message || "ปรับสถานะตัวชี้วัดไม่สำเร็จ"); }
-  };
+  function indicatorAppliesToDepartment(indicator: Indicator, department: Department) {
+    if (indicator.source_sheet === "IPD") return department.is_ipd;
+    if (indicator.source_sheet === "IPD_OBGYN") return department.code === "IPD_OBGYN";
+    return indicator.source_sheet === department.source_sheet;
+  }
 
   const saveScheduleMonths = async (indicator: Indicator) => {
     const raw = scheduleMonthDrafts[indicator.id] ?? (indicator.schedule_months || []).join(",");
@@ -436,15 +475,29 @@ export default function App() {
     const reportIndicators = reportDepartment === "central" || reportDepartment === "self" || reportDepartment === profile?.id ? deptIndicators : indicators.filter(i => i.scope === "department");
     if (reportDepartment === "central") {
       for (const ind of reportIndicators) {
+        const directRows = allEntries.filter(e => e.department_id === profile?.id && e.indicator_id === ind.id && e.entry_status === "entered");
+        const vals = monthLabels.map((_,idx) => {
+          const aggregate = aggregateMap.get(`${ind.id}:${idx+1}`);
+          if (autoIds.has(ind.id) && aggregate?.calculation_status === "auto") return aggregate.value_numeric;
+          const entry = directRows.find(e => e.month_index === idx + 1);
+          return entry ? valueOf(entry, ind.aggregation_kind, ind.rate_multiplier) ?? "–" : "–";
+        });
         const scheduledMonths = ind.schedule_months || [];
-        const rows = aggregates.filter(a => a.central_indicator_id === ind.id && a.calculation_status === "auto" && scheduledMonths.includes(a.month_index));
-        const vals = monthLabels.map((_,idx) => { const a = aggregateMap.get(`${ind.id}:${idx+1}`); return a?.calculation_status === "auto" ? a.value_numeric : "–"; });
-        const expected = scheduledMonths.length;
+        const monthly = scheduledMonths.map(month => {
+          const aggregate = aggregateMap.get(`${ind.id}:${month}`);
+          if (autoIds.has(ind.id) && aggregate?.calculation_status === "auto") return aggregate;
+          return directRows.find(e => e.month_index === month) || null;
+        });
         let total: any = "–";
-        if (expected > 0 && rows.length >= expected) {
-          if (ind.aggregation_kind === "count") total = rows.reduce((s,a)=>s+(a.value_numeric||0),0);
-          else if (["percentage","rate"].includes(ind.aggregation_kind)) { const n=rows.reduce((s,a)=>s+(a.numerator||0),0), d=rows.reduce((s,a)=>s+(a.denominator||0),0); total=d?n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1)):"–"; }
-          else total = rows.sort((a,b)=>(a.month_index||0)-(b.month_index||0))[rows.length-1].value_numeric;
+        if (monthly.length && monthly.every(row => row !== null && row.value_numeric !== null)) {
+          if (ind.aggregation_kind === "count") total = monthly.reduce((sum, row) => sum + (row?.value_numeric || 0), 0);
+          else if (["percentage","rate"].includes(ind.aggregation_kind)) {
+            if (monthly.every(row => row?.numerator !== null && row?.denominator !== null)) {
+              const numerator = monthly.reduce((sum, row) => sum + (row?.numerator || 0), 0);
+              const denominator = monthly.reduce((sum, row) => sum + (row?.denominator || 0), 0);
+              total = denominator ? numerator / denominator * (ind.aggregation_kind === "percentage" ? 100 : (ind.rate_multiplier || 1)) : "–";
+            }
+          } else total = monthly[monthly.length - 1]?.value_numeric;
         }
         sheet.addRow([ind.source_code,ind.name,ind.target_text||"",...vals,total]);
       }
@@ -554,7 +607,7 @@ export default function App() {
             </div>
             <div className="grid gap-5 xl:grid-cols-[1.2fr_1fr]">
               <Card className="p-5">
-                <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">แนวโน้มความครบถ้วนรายเดือน</h2><p className="mt-1 text-xs text-slate-400">ปีงบประมาณ ต.ค. – ก.ย. · คำนวณจากตัวชี้วัดที่อนุมัติและถึงรอบรายงาน</p></div><span className="pill bg-slate-100 text-slate-600">12 เดือน</span></div>
+                <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-slate-900">แนวโน้มความครบถ้วนรายเดือน</h2><p className="mt-1 text-xs text-slate-400">ปีงบประมาณ ต.ค. – ก.ย. · คำนวณจากตัวชี้วัดที่เปิดใช้งานและถึงรอบรายงาน</p></div><span className="pill bg-slate-100 text-slate-600">12 เดือน</span></div>
                 <div className="mt-5 flex h-36 items-end gap-1.5 sm:gap-2">
                   {dashboardTrend.map((item,index)=><div key={item.label} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1">
                     <span className="text-[9px] font-semibold tabular-nums text-slate-500">{item.rate===null?"–":`${item.rate}%`}</span>
@@ -562,7 +615,7 @@ export default function App() {
                     <span className="text-[9px] text-slate-500">{item.label}</span>
                   </div>)}
                 </div>
-                {!dashboardTrend.some(x=>x.total>0)&&<p className="mt-3 text-center text-xs text-slate-400">ยังไม่มีตัวชี้วัดที่อนุมัติและกำหนดรอบรายงาน จึงยังไม่มีข้อมูลแนวโน้ม</p>}
+                {!dashboardTrend.some(x=>x.total>0)&&<p className="mt-3 text-center text-xs text-slate-400">ยังไม่มีตัวชี้วัดที่เปิดใช้งานและกำหนดรอบรายงาน จึงยังไม่มีข้อมูลแนวโน้ม</p>}
               </Card>
               <Card className="p-5">
                 <div><h2 className="font-bold text-slate-900">ผลการรายงานตาม 6 มิติ</h2><p className="mt-1 text-xs text-slate-400">เดือน {monthLabels[selectedMonth-1]} · แสดงจำนวนที่บันทึกและไม่ผ่านเป้าหมาย</p></div>
@@ -573,10 +626,10 @@ export default function App() {
                     {item.failed>0&&<div className="mt-1 text-[10px] text-rose-600">ไม่ผ่านเกณฑ์ {item.failed} รายการ</div>}
                   </div>)}
                 </div>
-                {!dashboardDimensions.some(x=>x.total>0)&&<p className="mt-3 text-xs text-slate-400">ยังไม่มีข้อมูลตัวชี้วัดที่ได้รับอนุมัติในรอบนี้</p>}
+                {!dashboardDimensions.some(x=>x.total>0)&&<p className="mt-3 text-xs text-slate-400">ยังไม่มีข้อมูลตัวชี้วัดที่เปิดใช้งานในรอบนี้</p>}
               </Card>
             </div>
-            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.review_status==="approved"&&i.source_sheet===d.source_sheet&&(isDueInMonth(i, selectedMonth))).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):null;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e,ind.aggregation_kind,ind.rate_multiplier),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={`pill ${pct===100?"bg-emerald-50 text-emerald-700":pct!==null&&pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}`}>{pct===null?"–":`${pct}%`}</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e,i.aggregation_kind,i.rate_multiplier),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e,i.aggregation_kind),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"รอตรวจสอบ"}</div></div><span className={`pill shrink-0 ${badgeClass(s)}`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
+            {central ? <Card className="overflow-hidden"><div className="flex items-center justify-between border-b border-slate-100 p-5"><div><h2 className="font-bold">ติดตามการรายงานรายหน่วยงาน</h2><p className="mt-1 text-xs text-slate-400">แสดง 12 หอผู้ป่วยในและหน่วยงานตามไฟล์ต้นฉบับ</p></div><button className="text-sm font-semibold text-teal-700" onClick={()=>setPage("reports")}>เปิดรายงาน <ArrowRight className="ml-1 inline" size={14}/></button></div><div className="overflow-x-auto"><table className="w-full min-w-[650px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">หน่วยงาน</th><th className="px-3 py-3 text-center">ตัวชี้วัดที่บันทึก</th><th className="px-3 py-3 text-center">ไม่ผ่านเกณฑ์</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{departments.filter(d=>d.department_type==="unit").map(d=>{const unitEntries=allEntries.filter(e=>e.department_id===d.id&&e.month_index===selectedMonth);const expected=indicators.filter(i=>i.scope==="department"&&i.is_active&&indicatorAppliesToDepartment(i,d)&&(isDueInMonth(i, selectedMonth))).length;const pct=expected?Math.round(unitEntries.filter(e=>e.entry_status==="entered").length/expected*100):null;return <tr key={d.id} className="border-t border-slate-100"><td className="px-5 py-3 font-medium">{d.name}</td><td className="px-3 py-3 text-center tabular-nums">{unitEntries.filter(e=>e.entry_status==="entered").length} / {expected||"–"}</td><td className="px-3 py-3 text-center">{unitEntries.filter(e=>{const ind=indicators.find(i=>i.id===e.indicator_id);return ind&&evaluateTarget(valueOf(e,ind.aggregation_kind,ind.rate_multiplier),ind.target_text)==="fail"}).length}</td><td className="px-5 py-3 text-right"><span className={`pill ${pct===100?"bg-emerald-50 text-emerald-700":pct!==null&&pct>0?"bg-amber-50 text-amber-700":"bg-slate-100 text-slate-500"}`}>{pct===null?"–":`${pct}%`}</span></td></tr>;})}</tbody></table></div></Card> : <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตัวชี้วัดที่ต้องติดตาม</h2><p className="mt-1 text-xs text-slate-400">รายการที่ยังไม่บันทึกหรือไม่ผ่านเป้าหมายในรอบเดือนนี้</p></div><div className="divide-y divide-slate-100">{due.filter(i=>{const e=entryMap.get(i.id);return !e||e.entry_status!=="entered"||evaluateTarget(valueOf(e,i.aggregation_kind,i.rate_multiplier),i.target_text)==="fail";}).slice(0,8).map(i=>{const e=entryMap.get(i.id);const s=e?evaluateTarget(valueOf(e,i.aggregation_kind),i.target_text):"missing";return <div key={i.id} className="flex items-center justify-between gap-3 px-5 py-3"><div className="min-w-0"><div className="truncate text-sm font-medium">{i.name}</div><div className="mt-1 text-xs text-slate-400">{i.source_code} · เป้าหมาย {i.target_text||"ยังไม่ระบุเป้าหมาย"}</div></div><span className={`pill shrink-0 ${badgeClass(s)}`}>{s==="missing"?"ยังไม่บันทึก":statusLabel(s)}</span></div>;})}{dueStats.missing===0&&dueStats.failed===0&&<div className="p-8 text-center text-sm text-slate-400">ไม่มีรายการที่ต้องติดตามในรอบนี้</div>}</div></Card>}
           </>}
 
           {page==="entry" && <div className="space-y-5">
@@ -584,7 +637,7 @@ export default function App() {
               <Card className="p-4 md:p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div><h2 className="font-bold text-slate-900">แดชบอร์ดการบันทึกรายเดือน <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 align-middle text-[10px] font-semibold text-emerald-700"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"/>Live</span></h2><p className="mt-1 text-xs text-slate-400">{profile.name} · ปีงบประมาณ {fy?.year_be || currentFiscalYearBE()}</p></div>
-                  <div className="flex flex-wrap items-center gap-1.5">{monthLabels.map((m,i)=><button key={m} onClick={()=>{setSelectedMonth(i+1);setEntryDrafts({});}} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${selectedMonth===i+1?"border-teal-700 bg-teal-700 text-white":"border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>{m}</button>)}<button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
+                  <div className="flex flex-wrap items-center gap-1.5">{monthLabels.map((m,i)=><button key={m} onClick={()=>{if(i+1!==selectedMonth&&Object.keys(entryDrafts).length&&!window.confirm("มีรายการที่ยังไม่ได้บันทึก ต้องการทิ้งการแก้ไขแล้วเปลี่ยนเดือนหรือไม่?"))return;setSelectedMonth(i+1);setEntryDrafts({});}} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${selectedMonth===i+1?"border-teal-700 bg-teal-700 text-white":"border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>{m}</button>)}<button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3"><div><div className="text-xs text-slate-500">บันทึกแล้ว</div><div className="mt-1 text-2xl font-bold tabular-nums">{dueStats.recorded}<span className="text-sm font-medium text-slate-400">/{dueStats.total}</span></div><div className="text-[11px] text-slate-400">ตัวชี้วัดถึงกำหนด</div></div><div className="rounded-full bg-teal-50 p-3 text-teal-700"><ClipboardList size={19}/></div></div>
@@ -608,10 +661,11 @@ export default function App() {
               </Card>
 
               <Card className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><span className="pill bg-teal-50 text-teal-700">{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><div className="flex items-center gap-2"><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||dirtyEntryIndicators.length===0} onClick={saveChangedEntries}><Save size={14}/>บันทึกที่แก้ไข ({dirtyEntryIndicators.length})</button></div></div>
+                <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3 md:px-5"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={entrySearch} onChange={e=>setEntrySearch(e.target.value)} placeholder="ค้นหาตัวชี้วัดด้วยชื่อหรือรหัส"/></div>{entrySearch&&<button className="text-sm font-medium text-teal-700" onClick={()=>setEntrySearch("")}>ล้างคำค้น</button>}</div>
                 <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm">
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
-                  <tbody>{entryRows.filter(i=>dimFilter===null||i.dimension_no===dimFilter).map(ind=>{
+                  <tbody>{visibleEntryRows.map(ind=>{
                     const old=entries.find(e=>e.indicator_id===ind.id&&e.month_index===selectedMonth);
                     const draft=entryDrafts[ind.id]||{numerator:old?.numerator==null?(ind.aggregation_kind==="count"&&old?.value_numeric!=null?String(old.value_numeric):""):String(old.numerator),denominator:old?.denominator==null?"":String(old.denominator),value:old?.value_numeric==null?"":String(old.value_numeric),note:old?.note||""};
                     const a=draft.numerator.trim()===""?null:Number(draft.numerator), b=draft.denominator.trim()===""?null:Number(draft.denominator);
@@ -623,30 +677,30 @@ export default function App() {
                     const saved=old?.entry_status==="entered";
                     return <tr key={ind.id} className="border-t border-slate-100 align-top hover:bg-slate-50/60">
                       <td className="max-w-[340px] px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-700">{ind.name}</div><div className="mt-1 text-[11px] text-slate-400">มิติ {ind.dimension_no||"–"} · {ind.schedule_type==="monthly"?"รายเดือน":ind.schedule_type==="january_july"?"ม.ค., ก.ค.":ind.schedule_type==="annual"?"ปีละครั้ง (ก.ย.)":(ind.frequency_label||"รายเดือน")} · {isDueInMonth(ind,selectedMonth)?"ถึงกำหนดเดือนนี้":(!Array.isArray(ind.schedule_months)||ind.schedule_months.length===0?"รายเดือน":"ไม่ถึงรอบเดือนนี้")}</div></td>
-                      <td className="px-3 py-3 font-medium">{ind.target_text||"รอตรวจสอบ"}</td>
+                      <td className="px-3 py-3 font-medium">{ind.target_text||"ยังไม่ระบุเป้าหมาย"}</td>
                       <td className="w-44 px-3 py-3"><div className="mb-1 max-w-[190px] whitespace-normal text-[11px] leading-snug text-slate-500"><b className="text-slate-700">ตัวตั้ง (A):</b> {ind.formula_numerator||"—"}</div>{auto?<span className="pill bg-sky-50 text-sky-700">รอข้อมูลจากหน่วยงาน</span>:<input className="field min-w-[105px] !py-2 text-right" type="number" step="any" value={draft.numerator} onChange={e=>update("numerator",e.target.value)} placeholder="ตัวตั้ง"/>}</td>
                       <td className="w-44 px-3 py-3">{ind.aggregation_kind!=="count"&&<div className="mb-1 max-w-[190px] whitespace-normal text-[11px] leading-snug text-slate-500"><b className="text-slate-700">ตัวหาร (B):</b> {ind.formula_denominator||"—"}</div>}{auto?<span className="text-xs text-slate-400">–</span>:ind.aggregation_kind==="count"?<span className="text-xs text-slate-400">ไม่นับตัวหาร</span>:<input className="field min-w-[105px] !py-2 text-right" type="number" step="any" value={draft.denominator} onChange={e=>update("denominator",e.target.value)} placeholder="ตัวหาร"/>}</td>
                       <td className="px-3 py-3 text-right"><div className="font-bold tabular-nums">{result!==null&&Number.isFinite(result)?fmt(result):"–"}</div>{ind.aggregation_kind==="percentage"&&<div className="text-[10px] text-slate-400">ร้อยละ</div>}{ind.aggregation_kind==="rate"&&<div className="text-[10px] text-slate-400">ต่อ {ind.rate_multiplier||1}</div>}{(ind.aggregation_kind==="latest"||ind.aggregation_kind==="manual"||ind.aggregation_kind==="unknown")&&<input className="field mt-2 !w-28 !py-1.5 text-right" type="number" step="any" value={draft.value} onChange={e=>update("value",e.target.value)} placeholder="กรอกผล"/>}</td>
                       <td className="px-3 py-3 text-center"><span className={`pill ${status==="pass"?"bg-emerald-50 text-emerald-700":status==="fail"?"bg-rose-50 text-rose-700":"bg-slate-100 text-slate-500"}`}>{status==="pass"?"ผ่านเกณฑ์":status==="fail"?"ไม่ผ่าน":(auto&&aggVal===null?"รอข้อมูลจากหน่วยงาน":"รอข้อมูล/เกณฑ์")}</span>{saved&&<div className="mt-1 text-[10px] text-slate-400">บันทึกเดิมแล้ว</div>}</td>
                       <td className="px-4 py-3 text-right">{auto?<span className="pill bg-sky-50 text-sky-700">ดึงอัตโนมัติ</span>:<><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||result===null||!Number.isFinite(result)} onClick={()=>saveInlineEntry(ind)}><Save size={14}/>{saved?"บันทึกแก้ไข":"บันทึก"}</button><input className="field mt-2 min-w-[120px] !py-1.5 text-xs" value={draft.note} onChange={e=>update("note",e.target.value)} placeholder="หมายเหตุ"/></>}</td>
                     </tr>;
-                  })}{!due.length&&<tr><td colSpan={7} className="p-10 text-center text-sm text-slate-400">ไม่มีตัวชี้วัดที่เปิดใช้งานสำหรับหน่วยงานนี้</td></tr>}</tbody>
+                  })}{!visibleEntryRows.length&&<tr><td colSpan={7} className="p-10 text-center text-sm text-slate-400">{entrySearch?"ไม่พบตัวชี้วัดที่ตรงกับคำค้น":"ไม่มีตัวชี้วัดที่เปิดใช้งานสำหรับหน่วยงานนี้"}</td></tr>}</tbody>
                 </table></div>
               </Card>
 
-              {deptIndicators.some(i=>!Array.isArray(i.schedule_months)||i.schedule_months.length===0)&&<Card className="overflow-hidden"><div className="border-b border-slate-100 p-4"><h3 className="font-semibold">ตัวชี้วัดที่รอยืนยันรอบรายงาน</h3><p className="mt-1 text-xs text-slate-400">รายการเหล่านี้ยังไม่ถูกกำหนดเดือนบันทึก จึงไม่รวมในตัวเลขถึงกำหนดและไม่บังคับให้บันทึก จนกว่าจะตรวจสอบความถี่จากต้นฉบับ</p></div><div className="max-h-72 overflow-auto"><table className="w-full min-w-[650px] text-sm"><thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-2 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-2 text-left">ความถี่จากต้นฉบับ</th><th className="px-3 py-2 text-left">สถานะ</th></tr></thead><tbody>{deptIndicators.filter(i=>!Array.isArray(i.schedule_months)||i.schedule_months.length===0).map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-4 py-2"><span className="font-semibold">{i.source_code}</span><div className="text-xs text-slate-500">{i.name}</div></td><td className="px-3 py-2">{i.frequency_label||"ไม่พบข้อมูลความถี่"}</td><td className="px-3 py-2"><span className="pill bg-amber-50 text-amber-700">รอยืนยันรอบ</span></td></tr>)}</tbody></table></div></Card>}
+              {deptIndicators.some(i=>!Array.isArray(i.schedule_months)||i.schedule_months.length===0)&&<Card className="overflow-hidden"><div className="border-b border-slate-100 p-4"><h3 className="font-semibold">ตัวชี้วัดที่ยังไม่กำหนดรอบรายงาน</h3><p className="mt-1 text-xs text-slate-400">รายการเหล่านี้ไม่มีเดือนรายงานที่กำหนด จึงแสดงแยกจากรายการที่ถึงกำหนด</p></div><div className="max-h-72 overflow-auto"><table className="w-full min-w-[650px] text-sm"><thead className="sticky top-0 bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-2 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-2 text-left">ความถี่จากต้นฉบับ</th><th className="px-3 py-2 text-left">สถานะ</th></tr></thead><tbody>{deptIndicators.filter(i=>!Array.isArray(i.schedule_months)||i.schedule_months.length===0).map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-4 py-2"><span className="font-semibold">{i.source_code}</span><div className="text-xs text-slate-500">{i.name}</div></td><td className="px-3 py-2">{i.frequency_label||"ไม่พบข้อมูลความถี่"}</td><td className="px-3 py-2"><span className="pill bg-slate-100 text-slate-600">ยังไม่กำหนดรอบ</span></td></tr>)}</tbody></table></div></Card>}
             </>
           </div>}
 
           {page==="reports" && <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 p-5"><div><h2 className="font-bold">รายงานผลตัวชี้วัด ปีงบประมาณ {fy?.year_be||currentFiscalYearBE()}</h2><p className="mt-1 text-xs text-slate-400">แสดงข้อมูล ตุลาคม–กันยายน · ไม่บันทึกแสดงเป็น “–” ไม่ตีความเป็นศูนย์</p></div><div className="flex flex-wrap gap-2"><select className="field !w-auto" value={reportDepartment} onChange={e=>setReportDepartment(e.target.value)}>{central?<><option value="all">ทุกหน่วยงาน</option><option value="ipd">IPD รวม 12 หอ</option><option value="central">กลุ่มการพยาบาล (รวมอัตโนมัติ)</option>{departments.filter(d=>d.department_type==="unit").map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</>:<option value="self">{profile.name}</option>}</select><button className="btn-primary" onClick={exportReport}><ArrowDownToLine size={16}/>Excel</button></div></div>
-            {central && reportDepartment==="central" ? <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">ตัวชี้วัดกลุ่มการพยาบาล</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{deptIndicators.map(ind=>{const vals=monthLabels.map((_,idx)=>{const a=aggregateMap.get(`${ind.id}:${idx+1}`);return a?.calculation_status==="auto"?fmt(a.value_numeric):"–";});const rows=aggregates.filter(a=>a.central_indicator_id===ind.id&&a.calculation_status==="auto");const scheduledMonths=ind.schedule_months||[];const scheduledRows=aggregates.filter(a=>a.central_indicator_id===ind.id&&a.calculation_status==="auto"&&scheduledMonths.includes(a.month_index));const expected=scheduledMonths.length;let total="–";if(expected>0&&scheduledRows.length>=expected){if(ind.aggregation_kind==="count")total=fmt(scheduledRows.reduce((s,a)=>s+(a.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=scheduledRows.reduce((s,a)=>s+(a.numerator||0),0),d=scheduledRows.reduce((s,a)=>s+(a.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}else total=fmt(scheduledRows.sort((a,b)=>(a.month_index||0)-(b.month_index||0))[scheduledRows.length-1].value_numeric);}return <tr key={ind.id} className="border-t border-slate-100"><td className="sticky left-0 bg-white px-4 py-3"><div className="font-semibold">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{vals.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold">{total}</td></tr>;})}</tbody></table><p className="px-4 py-3 text-xs text-slate-400">แสดงผลเฉพาะการจับคู่ที่อนุมัติและข้อมูลต้นทางครบทุกหน่วยงานที่กำหนด · สถานะไม่ครบจะแสดงเป็น “–”</p></div> : <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1],ind.aggregation_kind,ind.rate_multiplier));});let total="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1],ind.aggregation_kind,ind.rate_multiplier));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div> }
+            {central && reportDepartment==="central" ? <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">ตัวชี้วัดกลุ่มการพยาบาล</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{deptIndicators.map(ind=>{const directRows=allEntries.filter(e=>e.department_id===profile?.id&&e.indicator_id===ind.id&&e.entry_status==="entered");const vals=monthLabels.map((_,idx)=>{const a=aggregateMap.get(`${ind.id}:${idx+1}`);if(autoIds.has(ind.id)&&a?.calculation_status==="auto")return fmt(a.value_numeric);const e=directRows.find(x=>x.month_index===idx+1);return e?fmt(valueOf(e,ind.aggregation_kind,ind.rate_multiplier)):"–";});const scheduledMonths=ind.schedule_months||[];const monthly=scheduledMonths.map(month=>{const a=aggregateMap.get(`${ind.id}:${month}`);if(autoIds.has(ind.id)&&a?.calculation_status==="auto")return a;return directRows.find(e=>e.month_index===month)||null;});let total="–";if(monthly.length&&monthly.every(row=>row!==null&&row.value_numeric!==null)){if(ind.aggregation_kind==="count")total=fmt(monthly.reduce((s,row)=>s+(row?.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const hasComponents=monthly.every(row=>row?.numerator!==null&&row?.denominator!==null);if(hasComponents){const n=monthly.reduce((s,row)=>s+(row?.numerator||0),0),d=monthly.reduce((s,row)=>s+(row?.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}}else total=fmt(monthly[monthly.length-1]?.value_numeric);}return <tr key={ind.id} className="border-t border-slate-100"><td className="sticky left-0 bg-white px-4 py-3"><div className="font-semibold">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{vals.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold">{total}</td></tr>;})}</tbody></table><p className="px-4 py-3 text-xs text-slate-400">คำนวณผลอัตโนมัติเมื่อข้อมูลต้นทางครบทุกหน่วยงานที่กำหนด · สถานะไม่ครบแสดงเป็น “–”</p></div> : <div className="overflow-x-auto"><table className="w-full min-w-[1250px] text-xs"><thead className="bg-slate-50 text-slate-500"><tr><th className="sticky left-0 bg-slate-50 px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th>{monthLabels.map(m=><th key={m} className="px-2 py-3 text-right">{m}</th>)}<th className="px-3 py-3 text-right">สรุป</th></tr></thead><tbody>{(reportDepartment==="self"||reportDepartment===profile.id?deptIndicators:indicators.filter(i=>i.scope==="department")).map(ind=>{const rows=(central?allEntries:entries).filter(e=>e.indicator_id===ind.id&&(reportDepartment==="self"||reportDepartment===profile.id?e.department_id===profile.id:reportDepartment==="ipd"?departments.find(d=>d.id===e.department_id)?.is_ipd:reportDepartment==="all"?true:e.department_id===reportDepartment));const monthValues=monthLabels.map((_,idx)=>{const es=rows.filter(e=>e.month_index===idx+1);if(!es.length)return "–";if(ind.aggregation_kind==="count")return fmt(es.reduce((s,e)=>s+(e.value_numeric||0),0));if(["percentage","rate"].includes(ind.aggregation_kind)){const n=es.reduce((s,e)=>s+(e.numerator||0),0),d=es.reduce((s,e)=>s+(e.denominator||0),0);return d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}return fmt(valueOf(es.sort((a,b)=>a.month_index!-b.month_index!)[es.length-1],ind.aggregation_kind,ind.rate_multiplier));});let total="–";if(ind.aggregation_kind==="count")total=fmt(rows.reduce((s,e)=>s+(e.value_numeric||0),0));else if(["percentage","rate"].includes(ind.aggregation_kind)){const n=rows.reduce((s,e)=>s+(e.numerator||0),0),d=rows.reduce((s,e)=>s+(e.denominator||0),0);total=d?fmt(n/d*(ind.aggregation_kind==="percentage"?100:(ind.rate_multiplier||1))):"–";}else if(rows.length)total=fmt(valueOf(rows.sort((a,b)=>a.month_index!-b.month_index!)[rows.length-1],ind.aggregation_kind,ind.rate_multiplier));return <tr key={ind.id} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="sticky left-0 max-w-[360px] bg-white px-4 py-3"><div className="font-semibold text-slate-800">{ind.source_code}</div><div className="mt-1 whitespace-normal text-slate-600">{ind.name}</div></td><td className="px-3 py-3">{ind.target_text||"–"}</td>{monthValues.map((v,i)=><td key={i} className="px-2 py-3 text-right tabular-nums">{v}</td>)}<td className="px-3 py-3 text-right font-bold tabular-nums">{total}</td></tr>;})}</tbody></table></div> }
           </Card>}
 
           {page==="catalog" && <div className="space-y-5">
-            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">ทะเบียนตัวชี้วัดจากไฟล์ต้นฉบับ</h2><p className="mt-1 text-xs text-slate-400">รายการนำเข้าจะอยู่ในสถานะรอตรวจสอบจนกว่าผู้ดูแลจะยืนยันความถูกต้อง</p></div><label className="btn-primary cursor-pointer"><CloudUpload size={16}/>{importBusy?"กำลังนำเข้า...":"นำเข้า Excel"}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={importBusy} onChange={e=>{const f=e.target.files?.[0];if(f)importWorkbook(f);e.currentTarget.value="";}}/></label></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-500">ตัวชี้วัดทั้งหมด</div><div className="mt-1 text-2xl font-bold">{indicators.length}</div></div><div className="rounded-xl bg-amber-50 p-3"><div className="text-xs text-amber-700">รอตรวจสอบ</div><div className="mt-1 text-2xl font-bold text-amber-800">{indicators.filter(i=>i.review_status==="pending_review").length}</div></div><div className="rounded-xl bg-emerald-50 p-3"><div className="text-xs text-emerald-700">อนุมัติแล้ว</div><div className="mt-1 text-2xl font-bold text-emerald-800">{indicators.filter(i=>i.review_status==="approved").length}</div></div></div></Card>
-            <Card className="overflow-hidden"><div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาชื่อตัวชี้วัดหรือรหัส"/></div><select className="field !w-auto" value={catalogFilter} onChange={e=>setCatalogFilter(e.target.value)}><option value="all">ทุกมิติ</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>มิติที่ {n}</option>)}</select></div><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">รหัส / ชื่อ</th><th className="px-3 py-3 text-left">แหล่งข้อมูล</th><th className="px-3 py-3 text-left">เป้าหมาย / ความถี่</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{filteredDeptIndicators.length?filteredDeptIndicators.map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><div className="font-semibold">{i.source_code} · {i.name}</div><div className="mt-1 text-xs text-slate-400">มิติที่ {i.dimension_no||"–"}</div></td><td className="px-3 py-3 text-xs text-slate-500">{i.source_sheet} · แถว {i.source_row}</td><td className="px-3 py-3 text-xs">{i.target_text||"–"}<div className="mt-1 text-slate-400">{i.frequency_label||"ไม่ระบุรอบ"}</div><div className="mt-1 text-[10px] text-slate-500">เดือนปีงบฯ: {(i.schedule_months||[]).join(", ")||"ยังไม่กำหนด"}</div><input className="field mt-2 !py-1.5 text-xs" value={scheduleMonthDrafts[i.id] ?? (i.schedule_months||[]).join(",")} onChange={e=>setScheduleMonthDrafts(prev=>({...prev,[i.id]:e.target.value}))} placeholder="กำหนดเดือน 1–12 เช่น 1,4,10" aria-label="กำหนดเดือนที่ต้องรายงาน"/></td><td className="px-5 py-3 text-right"><div className="flex flex-col items-end gap-2"><button className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600" onClick={()=>saveScheduleMonths(i)}>บันทึกรอบ</button>{i.review_status==="approved"?<span className="pill bg-emerald-50 text-emerald-700">อนุมัติแล้ว</span>:<div className="flex justify-end gap-2"><button className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs text-rose-700" onClick={()=>reviewIndicator(i,false)}>ส่งกลับ</button><button className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white" onClick={()=>reviewIndicator(i,true)}>อนุมัติ</button></div>}</div></td></tr>):<tr><td colSpan={4} className="p-10 text-center text-slate-400">ยังไม่มีข้อมูลตัวชี้วัด กรุณานำเข้าไฟล์ Excel ต้นฉบับ</td></tr>}</tbody></table></div></Card>
-            <Card className="overflow-hidden"><div className="border-b border-slate-100 p-5"><h2 className="font-bold">ตรวจสอบการจับคู่ตัวชี้วัดกลุ่มการพยาบาล</h2><p className="mt-1 text-xs text-slate-400">การจับคู่จากชื่อเหมือนกันเป็นเพียงข้อเสนอ ยังไม่รวมผลจนกว่าจะอนุมัติ</p></div><div className="overflow-x-auto"><table className="w-full min-w-[850px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">ตัวชี้วัดหน่วยงาน</th><th className="px-3 py-3 text-left">ตัวชี้วัดกลุ่มการ</th><th className="px-3 py-3 text-left">วิธีรวมผล</th><th className="px-5 py-3 text-right">ดำเนินการ</th></tr></thead><tbody>{mappings.map(m=><tr key={m.id} className="border-t border-slate-100"><td className="px-5 py-3">{m.source_indicator?.name||"–"}<div className="text-xs text-slate-400">{m.source_indicator?.source_sheet}<div className="mt-1 text-[10px] text-slate-400">ตัวตั้ง: {m.source_indicator?.formula_numerator||"–"} · ตัวหาร: {m.source_indicator?.formula_denominator||"–"}</div></div></td><td className="px-3 py-3">{m.central_indicator?.name||"–"}<div className="mt-1 text-[10px] text-slate-400">ตัวตั้ง: {m.central_indicator?.formula_numerator||"–"} · ตัวหาร: {m.central_indicator?.formula_denominator||"–"}</div></td><td className="px-3 py-3 text-xs">{m.aggregation_method}</td><td className="px-5 py-3 text-right">{m.review_status==="rejected"?<span className="pill bg-rose-50 text-rose-700">ไม่อนุมัติ</span>:m.approved?<span className="pill bg-emerald-50 text-emerald-700">อนุมัติแล้ว</span>:<div className="flex justify-end gap-2"><button className="rounded-lg border border-rose-200 px-3 py-1.5 text-xs text-rose-700" onClick={()=>reviewMapping(m,false)}>ไม่อนุมัติ</button><button className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white" disabled={m.aggregation_method==="latest"||m.source_indicator?.review_status!=="approved"||m.central_indicator?.review_status!=="approved"} onClick={()=>reviewMapping(m,true)}>อนุมัติ</button></div>}</td></tr>)}{!mappings.length&&<tr><td colSpan={4} className="p-8 text-center text-slate-400">ยังไม่มีข้อเสนอการจับคู่ · นำเข้าไฟล์ Excel ก่อน</td></tr>}</tbody></table></div></Card>
+            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">ทะเบียนตัวชี้วัดจากไฟล์ต้นฉบับ</h2><p className="mt-1 text-xs text-slate-400">นำเข้าแล้วเปิดใช้ให้หน่วยงานบันทึกได้ทันที</p></div><label className="btn-primary cursor-pointer"><CloudUpload size={16}/>{importBusy?"กำลังนำเข้า...":"นำเข้า Excel"}<input type="file" accept=".xlsx,.xls" className="hidden" disabled={importBusy} onChange={e=>{const f=e.target.files?.[0];if(f)importWorkbook(f);e.currentTarget.value="";}}/></label></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-slate-50 p-3"><div className="text-xs text-slate-500">ตัวชี้วัดทั้งหมด</div><div className="mt-1 text-2xl font-bold">{indicators.length}</div></div><div className="rounded-xl bg-emerald-50 p-3"><div className="text-xs text-emerald-700">เปิดใช้งาน</div><div className="mt-1 text-2xl font-bold text-emerald-800">{indicators.filter(i=>i.is_active).length}</div></div><div className="rounded-xl bg-slate-100 p-3"><div className="text-xs text-slate-500">ปิดใช้งาน</div><div className="mt-1 text-2xl font-bold text-slate-700">{indicators.filter(i=>!i.is_active).length}</div></div></div></Card>
+            <Card className="overflow-hidden"><div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-4"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={search} onChange={e=>setSearch(e.target.value)} placeholder="ค้นหาชื่อตัวชี้วัดหรือรหัส"/></div><select className="field !w-auto" value={catalogFilter} onChange={e=>setCatalogFilter(e.target.value)}><option value="all">ทุกมิติ</option>{[1,2,3,4,5,6].map(n=><option key={n} value={n}>มิติที่ {n}</option>)}</select></div><div className="overflow-x-auto"><table className="w-full min-w-[900px] text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-5 py-3 text-left">รหัส / ชื่อ</th><th className="px-3 py-3 text-left">แหล่งข้อมูล</th><th className="px-3 py-3 text-left">เป้าหมาย / ความถี่</th><th className="px-5 py-3 text-right">สถานะ</th></tr></thead><tbody>{filteredDeptIndicators.length?filteredDeptIndicators.map(i=><tr key={i.id} className="border-t border-slate-100"><td className="px-5 py-3"><div className="font-semibold">{i.source_code} · {i.name}</div><div className="mt-1 text-xs text-slate-400">มิติที่ {i.dimension_no||"–"}</div></td><td className="px-3 py-3 text-xs text-slate-500">{i.source_sheet} · แถว {i.source_row}</td><td className="px-3 py-3 text-xs">{i.target_text||"–"}<div className="mt-1 text-slate-400">{i.frequency_label||"ไม่ระบุรอบ"}</div><div className="mt-1 text-[10px] text-slate-500">เดือนปีงบฯ: {(i.schedule_months||[]).join(", ")||"ยังไม่กำหนด"}</div><input className="field mt-2 !py-1.5 text-xs" value={scheduleMonthDrafts[i.id] ?? (i.schedule_months||[]).join(",")} onChange={e=>setScheduleMonthDrafts(prev=>({...prev,[i.id]:e.target.value}))} placeholder="กำหนดเดือน 1–12 เช่น 1,4,10" aria-label="กำหนดเดือนที่ต้องรายงาน"/></td><td className="px-5 py-3 text-right"><div className="flex flex-col items-end gap-2"><button className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600" onClick={()=>saveScheduleMonths(i)}>บันทึกรอบ</button>{i.is_active?<span className="pill bg-emerald-50 text-emerald-700">พร้อมใช้งาน</span>:<span className="pill bg-slate-100 text-slate-600">ปิดใช้งาน</span>}</div></td></tr>):<tr><td colSpan={4} className="p-10 text-center text-slate-400">ยังไม่มีข้อมูลตัวชี้วัด กรุณานำเข้าไฟล์ Excel ต้นฉบับ</td></tr>}</tbody></table></div></Card>
+            <Card className="p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="font-bold">สรุปการเชื่อมโยงผลระดับองค์กร</h2><p className="mt-1 text-xs text-slate-400">รวมอัตโนมัติเฉพาะรายการที่ชื่อ สูตร ตัวตั้ง ตัวหาร และหน่วยตรงกัน รายการอื่นบันทึกผลที่ระดับกลุ่มการพยาบาลได้โดยตรง</p></div><span className="pill bg-teal-50 text-teal-700">เชื่อมอัตโนมัติ {mappings.filter(m=>autoIds.has(m.central_indicator_id)&&isSafeAutoMapping(m)).length} รายการ</span></div></Card>
           </div>}
 
           {page==="settings" && <div className="grid gap-5 xl:grid-cols-2">
