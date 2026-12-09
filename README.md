@@ -26,7 +26,7 @@ Before first use, add an Edge Function secret named `NQA_BOOTSTRAP_SECRET` in Su
 - Nursing Group is the central account and can view/download all unit reports.
 - Department data is restricted by RLS to the active department session.
 - Historical edits create before/after audit records.
-- Central indicator mappings remain pending until reviewed and approved. Only approved mappings participate in automatic aggregation.
+- Imported indicators are available for direct entry immediately. Central indicators aggregate automatically only when names, formulas, and rate multipliers match; other central results can be entered directly.
 
 ## FY2570
 October 2026 through September 2027. Month index 1 is October and month index 12 is September. Missing entries are displayed as “–”, not zero. Monthly indicators default to all 12 months, January/July indicators to month indexes 4 and 10, and annual indicators to month 12 (September). The central account can set custom reporting months in the indicator catalog by entering fiscal month numbers separated by commas (for example `1,4,10`).
