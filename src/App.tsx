@@ -174,7 +174,7 @@ export default function App() {
 
   const doBootstrap = async () => {
     if (!bootstrapSecret) return notify("error", "กรุณากรอกรหัส Bootstrap");
-    if (setupPassword.length < 4) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 4 ตัวอักษร");
+    if (setupPassword.length < 8) return notify("error", "รหัสผ่านเริ่มต้นต้องมีอย่างน้อย 8 ตัวอักษร");
     setLoading(true);
     try {
       const result = await authAction<any>({ action: "bootstrap", initialPassword: setupPassword, bootstrapSecret });
@@ -223,7 +223,7 @@ export default function App() {
   const currentEntries = useMemo(() => visibleEntries.filter(e => e.month_index === selectedMonth), [visibleEntries, selectedMonth]);
   const entryMap = useMemo(() => new Map<string, Entry>(currentEntries.map(e => [e.indicator_id, e] as const)), [currentEntries]);
   const centralEntryMap = useMemo(() => new Map<string, Entry>(allEntries.filter(e => e.month_index === selectedMonth).map(e => [`${e.department_id}:${e.indicator_id}`, e] as const)), [allEntries, selectedMonth]);
-  const autoIds = useMemo(() => new Set<string>(mappings.filter(m => m.approved).map(m => m.central_indicator_id)), [mappings]);
+  const autoIds = useMemo(() => new Set<string>(mappings.filter(m => m.approved && m.aggregation_method !== "latest").map(m => m.central_indicator_id)), [mappings]);
   const aggregateMap = useMemo(() => new Map<string, any>(aggregates.map(a => [`${a.central_indicator_id}:${a.month_index}`, a] as const)), [aggregates]);
   const dueStats = useMemo(() => {
     if (central) {
