@@ -198,9 +198,10 @@ export default function App() {
   };
 
   const logout = async () => {
+    if (Object.keys(entryDrafts).length && !window.confirm("มีรายการที่ยังไม่ได้บันทึก ต้องการออกจากระบบและทิ้งการแก้ไขหรือไม่?")) return;
     try { if (token) await authAction({ action: "logout", token }); } catch { /* local session is still cleared */ }
     sessionStorage.removeItem("nqa-session"); sessionStorage.removeItem("nqa-profile");
-    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]); setAggregates([]);
+    setToken(null); setProfile(null); setForcePasswordChange(false); sessionStorage.removeItem("nqa-force-password-change"); setEntries([]); setAllEntries([]); setAggregates([]); setEntryDrafts({}); setEntrySearch("");
     setPage("dashboard"); notify("info", "ออกจากระบบแล้ว");
   };
 
@@ -213,7 +214,7 @@ export default function App() {
     (dimFilter === null || i.dimension_no === dimFilter) &&
     (!entrySearch.trim() || `${i.source_code} ${i.name}`.toLocaleLowerCase().includes(entrySearch.trim().toLocaleLowerCase()))
   ), [entryRows, dimFilter, entrySearch]);
-  const dirtyEntryIndicators = useMemo(() => visibleEntryRows.filter(i => Boolean(entryDrafts[i.id])), [visibleEntryRows, entryDrafts]);
+  const dirtyEntryIndicators = useMemo(() => entryRows.filter(i => Boolean(entryDrafts[i.id])), [entryRows, entryDrafts]);
   const centralDueRows = useMemo(() => central
     ? departments.filter(d => d.department_type === "unit").flatMap(d =>
         indicators.filter(i => i.scope === "department" && i.is_active && i.source_sheet === d.source_sheet &&
@@ -341,7 +342,7 @@ export default function App() {
     finally { setLoading(false); }
   };
 
-  const saveVisibleEntries = async () => {
+  const saveChangedEntries = async () => {
     if (!profile || !fy) return notify("error", "ไม่พบข้อมูลหน่วยงานหรือปีงบประมาณ");
     if (!dirtyEntryIndicators.length) return notify("info", "ไม่มีรายการที่แก้ไข");
     const prepared = dirtyEntryIndicators.map(indicator => ({ indicator, result: buildEntryPayload(indicator) }));
@@ -597,7 +598,7 @@ export default function App() {
               <Card className="p-4 md:p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                   <div><h2 className="font-bold text-slate-900">แดชบอร์ดการบันทึกรายเดือน <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 align-middle text-[10px] font-semibold text-emerald-700"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500"/>Live</span></h2><p className="mt-1 text-xs text-slate-400">{profile.name} · ปีงบประมาณ {fy?.year_be || currentFiscalYearBE()}</p></div>
-                  <div className="flex flex-wrap items-center gap-1.5">{monthLabels.map((m,i)=><button key={m} onClick={()=>{setSelectedMonth(i+1);setEntryDrafts({});}} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${selectedMonth===i+1?"border-teal-700 bg-teal-700 text-white":"border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>{m}</button>)}<button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
+                  <div className="flex flex-wrap items-center gap-1.5">{monthLabels.map((m,i)=><button key={m} onClick={()=>{if(i+1!==selectedMonth&&Object.keys(entryDrafts).length&&!window.confirm("มีรายการที่ยังไม่ได้บันทึก ต้องการทิ้งการแก้ไขแล้วเปลี่ยนเดือนหรือไม่?"))return;setSelectedMonth(i+1);setEntryDrafts({});}} className={`rounded-full border px-3 py-1 text-xs font-medium transition ${selectedMonth===i+1?"border-teal-700 bg-teal-700 text-white":"border-slate-200 bg-white text-slate-600 hover:bg-slate-50"}`}>{m}</button>)}<button className="btn-secondary !py-2" onClick={()=>profile&&loadWorkspace(profile)}><RefreshCw size={15}/>รีเฟรช</button></div>
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                   <div className="flex items-center justify-between rounded-xl border border-slate-200 p-3"><div><div className="text-xs text-slate-500">บันทึกแล้ว</div><div className="mt-1 text-2xl font-bold tabular-nums">{dueStats.recorded}<span className="text-sm font-medium text-slate-400">/{dueStats.total}</span></div><div className="text-[11px] text-slate-400">ตัวชี้วัดถึงกำหนด</div></div><div className="rounded-full bg-teal-50 p-3 text-teal-700"><ClipboardList size={19}/></div></div>
@@ -621,7 +622,7 @@ export default function App() {
               </Card>
 
               <Card className="overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><div className="flex items-center gap-2"><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||dirtyEntryIndicators.length===0} onClick={saveVisibleEntries}><Save size={14}/>บันทึกที่แก้ไข ({dirtyEntryIndicators.length})</button></div></div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-4 md:p-5"><div><h2 className="font-bold">รายการตัวชี้วัดของหน่วยงาน · {monthLabels[selectedMonth-1]}</h2><p className="mt-1 text-xs text-slate-400">แสดงตัวชี้วัดที่ถึงกำหนดในเดือนนี้และรายการที่ยังไม่ระบุรอบรายงาน · กรอกตัวตั้งและตัวหารเพื่อคำนวณผลและประเมินผ่าน/ไม่ผ่าน</p></div><div className="flex items-center gap-2"><span className="pill bg-teal-50 text-teal-700">{visibleEntryRows.length} รายการ{dimFilter!==null?` · มิติ ${dimFilter}`:""}</span><button className="btn-primary !px-3 !py-2 text-xs" disabled={loading||dirtyEntryIndicators.length===0} onClick={saveChangedEntries}><Save size={14}/>บันทึกที่แก้ไข ({dirtyEntryIndicators.length})</button></div></div>
                 <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 p-3 md:px-5"><div className="relative min-w-[220px] flex-1"><Search className="absolute left-3 top-3 text-slate-400" size={16}/><input className="field pl-9" value={entrySearch} onChange={e=>setEntrySearch(e.target.value)} placeholder="ค้นหาตัวชี้วัดด้วยชื่อหรือรหัส"/></div>{entrySearch&&<button className="text-sm font-medium text-teal-700" onClick={()=>setEntrySearch("")}>ล้างคำค้น</button>}</div>
                 <div className="overflow-x-auto"><table className="w-full min-w-[1120px] text-sm">
                   <thead className="bg-slate-50 text-xs text-slate-500"><tr><th className="px-4 py-3 text-left">รหัส / ตัวชี้วัด</th><th className="px-3 py-3 text-left">เป้าหมาย</th><th className="px-3 py-3 text-left">ตัวตั้ง (A)</th><th className="px-3 py-3 text-left">ตัวหาร (B)</th><th className="px-3 py-3 text-right">ผลคำนวณ</th><th className="px-3 py-3 text-center">ผลประเมิน</th><th className="px-4 py-3 text-right">บันทึก</th></tr></thead>
